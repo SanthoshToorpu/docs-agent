@@ -90,7 +90,8 @@ DO_SYNTH = (
     "YAML / manifest defaults, values from the code evidence win over web or docs examples.\n"
     "- Provenance: lead with official facts. If a finding is Third-party, Incubator, or Unverified, the "
     "answer MUST contain the words third-party (for those non-official facts) and must not call them "
-    "official, the project's own chart/package, or recommended.\n"
+    "official, the project's own chart/package, or recommended. Do not name a non-official host or "
+    "publisher unless that same sentence contains third-party, incubator, or unverified.\n"
     "- If a corpus had nothing relevant, say it plainly (e.g. 'No matching GitHub issue was found.').\n"
     "- Call something a known issue only when the evidence marks it as matching the user's symptom and trigger; "
     "include that issue's #number in the same sentence. Otherwise say no exact match was found and name "
@@ -104,7 +105,24 @@ _PIN_LABEL = re.compile(
 )
 _PIN_ISSUE = re.compile(r"#\d{3,}")
 _PIN_GH = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
-_PIN_REPO_FIELD = re.compile(r"\b(?:repo_name|Repo)[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+_PIN_REPO_FIELD = re.compile(
+    r"(?:\*\*Repo:\*\*|\brepo_name\b|\bRepo\b)[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"
+)
+# org/name/.../file.ext in findings (relative or prefixed), not registry URLs.
+_PIN_REPO_PATH = re.compile(
+    r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+\b"
+)
+# Scout findings use "org/name path/to/file.ext: fact" (space, not a third slash).
+_PIN_REPO_SPACED = re.compile(
+    r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+[A-Za-z0-9_./-]+\.[A-Za-z0-9]+\b"
+)
+# First path segment of a repo-relative file is not a GitHub owner.
+_PATH_ROOTS = frozenset({
+    "applications", "common", "apps", "charts", "deploy", "pkg", "src",
+    "backend", "frontend", "tests", "docs", "hack", "cmd", "internal",
+    "third_party", "vendor", "overlays", "base", "upstream", "templates",
+    "manifests", "ci", "kustomize",
+})
 
 
 def synth_pins(packets: dict[str, dict[str, Any]]) -> str:
@@ -113,21 +131,30 @@ def synth_pins(packets: dict[str, dict[str, Any]]) -> str:
     issues: list[str] = []
     repos: list[str] = []
 
-    def add(dst: list[str], item: str) -> None:
+    def add(dst: list[str], item: str, *, repo: bool = False) -> None:
         item = item.strip().rstrip("/")
-        if item and item not in dst:
+        if not item:
+            return
+        if repo:
+            owner = item.split("/", 1)[0].lower()
+            if owner in _PATH_ROOTS or "." in owner:
+                return
+        if item not in dst:
             dst.append(item)
 
     def walk(obj: Any) -> None:
         if isinstance(obj, dict):
-            repo = obj.get("repo_name") or obj.get("publisher")
+            repo = obj.get("repo_name")
             if isinstance(repo, str) and "/" in repo and " " not in repo:
-                add(repos, repo)
+                add(repos, repo, repo=True)
             src = str(obj.get("source") or "")
             url = str(obj.get("url") or "")
+            path = str(obj.get("file_path") or obj.get("title") or "")
             if src in ("official", "indexed", "incubator"):
                 for m in _PIN_GH.finditer(url):
-                    add(repos, m.group(1))
+                    add(repos, m.group(1), repo=True)
+            for m in _PIN_REPO_PATH.finditer(path.replace("\\", "/")):
+                add(repos, m.group(1), repo=True)
             for v in obj.values():
                 walk(v)
         elif isinstance(obj, list):
@@ -139,7 +166,11 @@ def synth_pins(packets: dict[str, dict[str, Any]]) -> str:
             for m in _PIN_ISSUE.finditer(obj):
                 add(issues, m.group(0))
             for m in _PIN_REPO_FIELD.finditer(obj):
-                add(repos, m.group(1))
+                add(repos, m.group(1), repo=True)
+            for m in _PIN_REPO_SPACED.finditer(obj.replace("\\", "/")):
+                add(repos, m.group(1), repo=True)
+            for m in _PIN_REPO_PATH.finditer(obj.replace("\\", "/")):
+                add(repos, m.group(1), repo=True)
             if obj.lower().startswith("third-party"):
                 add(labels, "third-party")
 
@@ -154,7 +185,8 @@ def synth_pins(packets: dict[str, dict[str, Any]]) -> str:
     if not bits:
         return ""
     return (
-        "Reuse these evidence tokens in the answer when relevant (copy the text; do not turn them into URLs): "
+        "These evidence tokens MUST appear in the answer (copy the text; do not turn them into URLs, "
+        "and do not replace an org/name with a relative ./path): "
         + " | ".join(bits)
     )
 

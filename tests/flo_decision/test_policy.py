@@ -129,6 +129,30 @@ def test_synth_pins_extracts_issues_labels_and_official_repos():
     assert "Unverified publisher (hub.example)" in pins
     assert "kubeflow/manifests" in pins
     assert "kubeflow/example" in pins
+    path_pins = synth_pins({
+        "code": {"findings": [
+            "component chart in kubeflow/manifests/applications/notebooks-v1/helm/ci/comparison.yaml"
+        ], "citations": [{"title": "applications/pipeline/helm/README.md", "url": "", "source": "indexed"}]}
+    })
+    assert "kubeflow/manifests" in path_pins
+    assert "applications/pipeline" not in path_pins
+    assert "MUST appear" in path_pins
+    spaced = synth_pins({
+        "code": {"findings": [
+            "kubeflow/manifests applications/notebooks-v1/helm/ci/comparison.yaml: chart vs Kustomize baseline."
+        ], "citations": [{"title": "N/A", "url": "N/A", "source": "indexed"}]}
+    })
+    assert "kubeflow/manifests" in spaced
+    assert "applications/notebooks-v1" not in spaced
+    host_pub = synth_pins({
+        "code": {
+            "findings": ["kubeflow/manifests applications/pipeline/helm/README.md: helm install example"],
+            "citations": [{"url": "https://github.com/kubeflow/manifests/blob/main/applications/pipeline/helm/README.md",
+                           "source": "indexed", "publisher": "github.com/kubeflow"}],
+        }
+    })
+    assert "kubeflow/manifests" in host_pub
+    assert "github.com/kubeflow" not in host_pub
     synth = render("q", {"required": ["web"], "optional": [], "web_reason": "chip", "source": "jev"},
                    FN, ["web"], "synth", pins)
     assert "third-party" in synth
@@ -164,6 +188,7 @@ def test_entities_and_deterministic_request():
     ("search GitHub issues for #12345", ["issues"]),
     ("show me the kustomization manifest", ["code"]),
     ("search the web for the community chart listing", ["code"]),
+    ("How do I install Kubeflow with Helm?", ["code"]),
     ("what do the official docs say", ["docs"]),
 ])
 def test_hints_names_lanes(text, lanes):
