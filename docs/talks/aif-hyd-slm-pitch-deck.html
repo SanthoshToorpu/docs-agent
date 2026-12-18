@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Are SLMs Ready to Handle Your Docs Agent? — AIF Hyderabad #2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;500;600;700&family=Source+Sans+3:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+/* Template base: docs-agent-kubecon/talks/flo-slides/agentic-rag-kubeflow.html
+   Restyled light mode + Kubeflow blue #326DE6 for AIF Hyderabad SLM pitch. */
+html, body { height: 100%; overflow-x: hidden; }
+html { scroll-snap-type: y mandatory; scroll-behavior: smooth; }
+.slide {
+  width: 100vw; height: 100vh; height: 100dvh;
+  overflow: hidden; scroll-snap-align: start;
+  display: flex; flex-direction: column; position: relative;
+}
+.slide-content {
+  flex: 1; display: flex; flex-direction: column;
+  justify-content: center; max-height: 100%; overflow: hidden;
+  padding: var(--pad);
+}
+:root {
+  --title: clamp(1.7rem, 4.6vw, 3.4rem);
+  --h2: clamp(1.25rem, 3vw, 2.15rem);
+  --h3: clamp(0.95rem, 1.7vw, 1.2rem);
+  --body: clamp(0.8rem, 1.25vw, 1.02rem);
+  --small: clamp(0.64rem, 0.9vw, 0.78rem);
+  --pad: clamp(1.2rem, 3.6vw, 3.4rem);
+  --gap: clamp(0.55rem, 1.6vw, 1.35rem);
+
+  /* Kubeflow light palette */
+  --kf: #326DE6;
+  --paper: #f4f7fc;
+  --paper-2: #e8eef9;
+  --card: #ffffff;
+  --ink: #152033;
+  --muted: #4a5568;
+  --faint: #7a8499;
+  --rule: #d0d7e6;
+  --blue: #326DE6;
+  --blue-ink: #2457c5;
+  --blue-soft: #e8eefb;
+  --teal: #0f6e64;
+  --danger: #b42318;
+  --danger-soft: #fef3f2;
+  --ok: #067647;
+  --ok-soft: #ecfdf3;
+  --warn: #b54708;
+  --warn-soft: #fffaeb;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Source Sans 3", "Segoe UI", sans-serif;
+  overflow-y: scroll;
+  scrollbar-width: none;
+}
+body::-webkit-scrollbar { display: none; }
+h1, h2, h3, .display { font-family: Newsreader, Georgia, "Times New Roman", serif; font-weight: 600; letter-spacing: -0.02em; }
+code, .mono, .kbd, .eyebrow, .chip { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; }
+
+.slide {
+  background:
+    radial-gradient(ellipse 80% 50% at 0% 0%, rgba(50,109,230,0.08), transparent 55%),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgba(50,109,230,0.04), transparent 50%),
+    var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.slide::after {
+  content: "";
+  position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(var(--rule) 1px, transparent 1px),
+                    linear-gradient(90deg, var(--rule) 1px, transparent 1px);
+  background-size: 48px 48px;
+  opacity: 0.14;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 40%, #000 30%, transparent 80%);
+}
+
+.eyebrow {
+  font-size: var(--small); letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--blue); display: inline-flex; align-items: center; gap: 0.55em;
+}
+.eyebrow::before { content: ""; width: 18px; height: 1.5px; background: var(--blue); }
+
+.accent { color: var(--blue-ink); }
+
+.progress-bar {
+  position: fixed; top: 0; left: 0; height: 2px; background: var(--blue); z-index: 40;
+}
+.nav-dots {
+  position: fixed; right: 1.1rem; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 8px; z-index: 40;
+}
+.nav-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--rule); cursor: pointer;
+  border: 0; padding: 0;
+}
+.nav-dot.active { background: var(--blue); height: 18px; border-radius: 4px; }
+.slide-index, .keyboard-hint {
+  position: fixed; bottom: 1rem; z-index: 40;
+  font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: var(--small); color: var(--faint);
+}
+.slide-index { left: 1.2rem; }
+.keyboard-hint { right: 1.2rem; display: flex; gap: 0.45em; align-items: center; }
+.kbd { border: 1px solid var(--rule); border-radius: 3px; padding: 0 5px; color: var(--muted); }
+
+.reveal { opacity: 0; transform: translateY(12px); transition: opacity .55s ease, transform .55s ease; }
+.reveal.in { opacity: 1; transform: none; }
+.reveal-d1 { transition-delay: .07s; } .reveal-d2 { transition-delay: .14s; }
+.reveal-d3 { transition-delay: .21s; } .reveal-d4 { transition-delay: .28s; }
+.reveal-d5 { transition-delay: .35s; } .reveal-d6 { transition-delay: .42s; }
+
+.slide-content.frame { max-width: 1180px; margin: 0 auto; width: 100%; gap: var(--gap); }
+.slide h2 { font-size: var(--h2); max-width: 32ch; }
+.lede { font-size: clamp(1rem, 1.6vw, 1.2rem); color: var(--muted); max-width: 52ch; line-height: 1.45; }
+
+/* title */
+#s1 .slide-content { align-items: flex-start; max-width: 1100px; margin: 0 auto; width: 100%; gap: 1rem; }
+#s1 h1 { font-size: var(--title); line-height: 1.08; max-width: 20ch; }
+.tagline {
+  background: var(--blue-soft); border-left: 3px solid var(--blue);
+  padding: .7rem 1rem; max-width: 46ch;
+}
+.tagline strong { color: var(--blue-ink); font-weight: 600; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem; margin-top: 1.2rem; width: min(100%, 860px); }
+.fact { border-top: 1.5px solid var(--ink); padding-top: .7rem; }
+.fact .k { font-size: var(--small); color: var(--blue); letter-spacing: .12em; text-transform: uppercase; }
+.fact h3 { font-size: var(--h3); margin: .25rem 0 .2rem; }
+.fact p { font-size: var(--small); color: var(--muted); line-height: 1.4; }
+.meta { display: flex; gap: 1.4rem; flex-wrap: wrap; font-size: var(--small); color: var(--faint); margin-top: .8rem; }
+.meta b { color: var(--ink); font-weight: 500; }
+
+/* score grid */
+.scores {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: .65rem; margin-top: .3rem;
+}
+.score {
+  background: var(--card); border: 1px solid var(--rule); border-radius: 4px;
+  padding: .85rem .9rem; display: flex; flex-direction: column; gap: .35rem;
+}
+.score .v {
+  font-family: Newsreader, Georgia, serif; font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+  font-weight: 600; letter-spacing: -0.02em; line-height: 1;
+}
+.score .l { font-size: var(--small); color: var(--muted); line-height: 1.35; }
+.score.ok { border-color: #a6f4c5; background: var(--ok-soft); }
+.score.ok .v { color: var(--ok); }
+.score.bad { border-color: #fecdca; background: var(--danger-soft); }
+.score.bad .v { color: var(--danger); }
+.score.info { border-color: #b2ccff; background: var(--blue-soft); }
+.score.info .v { color: var(--blue-ink); }
+.score.warn { border-color: #fecd89; background: var(--warn-soft); }
+.score.warn .v { color: var(--warn); }
+
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: .4rem; }
+.col {
+  background: var(--card); border: 1px solid var(--rule); border-radius: 4px;
+  padding: 1.1rem 1.2rem; display: flex; flex-direction: column; gap: .55rem;
+}
+.col.hi { border-color: var(--blue); box-shadow: inset 3px 0 0 var(--blue); }
+.col.danger { border-color: #fecdca; box-shadow: inset 3px 0 0 var(--danger); }
+.col h3 { font-size: var(--h3); }
+.col ul { list-style: none; display: flex; flex-direction: column; gap: .42rem; }
+.col li { font-size: var(--body); color: var(--muted); padding-left: 1rem; position: relative; line-height: 1.4; }
+.col li::before { content: "–"; position: absolute; left: 0; color: var(--faint); }
+.col.hi li { color: var(--ink); }
+.col.hi li::before { content: "→"; color: var(--blue); }
+.col.danger li::before { content: "!"; color: var(--danger); }
+
+.callout {
+  margin-top: .35rem; padding: .75rem 1rem; border-radius: 4px;
+  border: 1px solid #fecdca; background: var(--danger-soft);
+  font-size: var(--body); color: var(--ink); line-height: 1.4;
+}
+.callout b { color: var(--danger); }
+.callout.info {
+  border-color: #b2ccff; background: var(--blue-soft);
+}
+.callout.info b { color: var(--blue-ink); }
+.callout.warn {
+  border-color: #fecd89; background: var(--warn-soft);
+}
+.callout.warn b { color: var(--warn); }
+
+.loop {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem; margin-top: .2rem;
+}
+.loop-step {
+  background: var(--card); border: 1px solid var(--rule); padding: .7rem .8rem; border-radius: 4px;
+}
+.loop-step .n { font-size: var(--small); color: var(--blue); letter-spacing: .08em; }
+.loop-step h4 { font-size: var(--h3); margin: .15rem 0 .2rem; }
+.loop-step p { font-size: var(--small); color: var(--muted); line-height: 1.4; }
+
+.table {
+  width: 100%; border-collapse: collapse; font-size: var(--body);
+  background: var(--card); border: 1px solid var(--rule); border-radius: 4px; overflow: hidden;
+}
+.table th, .table td {
+  text-align: left; padding: .55rem .75rem; border-bottom: 1px solid var(--rule);
+  vertical-align: top; line-height: 1.35;
+}
+.table th {
+  font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: var(--small);
+  letter-spacing: .06em; text-transform: uppercase; color: var(--blue); background: var(--paper-2);
+  font-weight: 500;
+}
+.table tr:last-child td { border-bottom: 0; }
+.table td.mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .92em; }
+.table .bad { color: var(--danger); font-weight: 600; }
+.table .ok { color: var(--ok); font-weight: 600; }
+
+.infra-grid {
+  display: grid; grid-template-columns: 1.1fr 1fr; gap: .8rem; margin-top: .2rem;
+}
+.stat-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem; }
+.stat {
+  background: var(--card); border: 1px solid var(--rule); border-radius: 4px; padding: .8rem .9rem;
+}
+.stat .v { font-family: Newsreader, Georgia, serif; font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 600; color: var(--blue-ink); }
+.stat .l { font-size: var(--small); color: var(--muted); margin-top: .2rem; }
+
+.why { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; }
+.why article { background: var(--card); border: 1px solid var(--rule); padding: .85rem 1rem; border-radius: 4px; }
+.why .n { font-size: var(--small); color: var(--blue); letter-spacing: .1em; }
+.why h4 { font-size: var(--h3); margin: .15rem 0 .3rem; }
+.why p { font-size: var(--body); color: var(--muted); line-height: 1.45; }
+
+#s6 .slide-content { max-width: 960px; margin: 0 auto; width: 100%; }
+#s6 h2 { font-size: var(--title); max-width: 18ch; }
+.asks { display: flex; flex-direction: column; gap: .55rem; margin-top: .6rem; }
+.ask {
+  background: var(--card); border: 1px solid var(--rule); border-left: 3px solid var(--blue);
+  padding: .75rem 1rem; border-radius: 0 4px 4px 0;
+}
+.ask .n { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: var(--small); color: var(--blue); }
+.ask p { font-size: var(--body); color: var(--ink); margin-top: .2rem; line-height: 1.4; }
+.links { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: .9rem; }
+.link {
+  font-size: var(--small); border: 1px solid var(--rule); background: var(--card);
+  padding: .5em .9em; border-radius: 999px; color: var(--muted);
+}
+.link b { color: var(--ink); font-weight: 500; }
+
+.note { font-size: var(--small); color: var(--faint); margin-top: .35rem; }
+
+@media (max-width: 900px) {
+  .scores, .facts, .stat-row, .loop { grid-template-columns: 1fr 1fr; }
+  .compare, .infra-grid, .why { grid-template-columns: 1fr; }
+  .nav-dots { display: none; }
+}
+@media (max-width: 560px) {
+  .scores, .facts, .stat-row, .loop { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<div class="progress-bar" id="progress"></div>
+<nav class="nav-dots" id="dots" aria-label="Slides"></nav>
+<div class="slide-index" id="idx">1 / 6</div>
+<div class="keyboard-hint"><span class="kbd">↑</span><span class="kbd">↓</span><span class="kbd">←</span><span class="kbd">→</span><span class="kbd">space</span></div>
+
+<!-- 1. Title -->
+<section class="slide" id="s1">
+  <div class="slide-content">
+    <p class="eyebrow reveal">AIF Hyderabad #2 · F5 Networks, Raidurg · The Kubeflow Way</p>
+    <h1 class="reveal reveal-d1">Are SLMs Ready to Handle Your Docs Agent?</h1>
+    <div class="tagline reveal reveal-d2">
+      <strong>Ready to route, not ready to be the whole agent.</strong>
+    </div>
+    <p class="lede reveal reveal-d3">
+      The room already proved a small model can run on a laptop. The next question is whether a 4B primary can be the docs agent — consistently.
+    </p>
+    <div class="facts reveal reveal-d4">
+      <div class="fact">
+        <div class="k">Primary today</div>
+        <h3>Gemma 4 E4B</h3>
+        <p>google/gemma-4-E4B-it · one A10 · vLLM bf16 · 32k ctx</p>
+      </div>
+      <div class="fact">
+        <div class="k">Audience</div>
+        <h3>Senior SREs</h3>
+        <p>Laptop SLM PoC ~1 year ago. Do not re-teach local inference.</p>
+      </div>
+      <div class="fact">
+        <div class="k">Spoken line</div>
+        <h3>Where it stops</h3>
+        <p>You already showed a small model can run. I'm here to show where it stops being the agent.</p>
+      </div>
+    </div>
+    <div class="meta reveal reveal-d5">
+      <span><b>Do not say</b> “SLMs are basically LLMs and we self-host them.”</span>
+      <span><b>Co-host</b> CNCF</span>
+      <span><b>Length</b> ~25 min content talks</span>
+    </div>
+  </div>
+</section>
+
+<!-- 2. Problem with 4B -->
+<section class="slide" id="s2">
+  <div class="slide-content frame">
+    <p class="eyebrow reveal">The 4B problem</p>
+    <h2 class="reveal reveal-d1">The profile that passes the gate is not the profile that shipped</h2>
+    <p class="lede reveal reveal-d2">
+      Gemma 4 E4B is sometimes right, sometimes wrong — because think-on and think-off are different agents under one name.
+    </p>
+    <div class="scores reveal reveal-d3">
+      <div class="score ok">
+        <div class="v">270/291</div>
+        <div class="l">Gemma think-on · gate pass · never reaches Milvus</div>
+      </div>
+      <div class="score info">
+        <div class="v">168/291</div>
+        <div class="l">Qwen2.5-7B rollback score · not think-off</div>
+      </div>
+      <div class="score bad">
+        <div class="v">27/36</div>
+        <div class="l">Shipped think-off no-tool · bar is 32/36 · fails</div>
+      </div>
+      <div class="score warn">
+        <div class="v">45 vs 9</div>
+        <div class="l">Docs tool choice /45 · Gemma vs Qwen · not retrieval</div>
+      </div>
+    </div>
+    <div class="compare reveal reveal-d4">
+      <div class="col hi">
+        <h3>Keep these on separate scales</h3>
+        <ul>
+          <li><b>270/291</b> — think-on gate. Passes. Never hits Milvus.</li>
+          <li><b>168/291</b> — Qwen rollback only. Do not call it think-off.</li>
+          <li><b>45/45 vs 9/45</b> — same A10 fit, different tool choice.</li>
+        </ul>
+      </div>
+      <div class="col danger">
+        <h3>Inconsistency signals</h3>
+        <ul>
+          <li>Deployed default is <b>think-off</b>; think-on did not ship.</li>
+          <li>Think-off fails its own no-tool gate <b>27/36</b> (need 32).</li>
+          <li>Scout win <b>10/11 vs 0/11</b> was Qwen scouts — not re-run after Gemma.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout reveal reveal-d5">
+      <b>Reshape signal:</b> if the room hears “4B works,” correct to “4B think-on passes a gate it never ships; think-off ships and fails.” That is why we talk about upgrading off the 4B primary.
+    </div>
+  </div>
+</section>
+
+<!-- 3. What we need -->
+<section class="slide" id="s3">
+  <div class="slide-content frame">
+    <p class="eyebrow reveal">What we need</p>
+    <h2 class="reveal reveal-d1">Upgrade the primary — for trust, routing, and agent readiness</h2>
+    <p class="lede reveal reveal-d2">
+      Not “SLMs are just self-hosted LLMs.” We need a primary that keeps tool choice and no-tool gates under one profile the room can trust.
+    </p>
+    <div class="loop reveal reveal-d3">
+      <div class="loop-step">
+        <div class="n">01 · Trust</div>
+        <h4>One profile that ships</h4>
+        <p>Gate-pass and production default must be the same think mode. Split profiles = inconsistent answers.</p>
+      </div>
+      <div class="loop-step">
+        <div class="n">02 · Routing</div>
+        <h4>Tool choice under load</h4>
+        <p>45/45 vs 9/45 already shows same-GPU models diverge on docs tools. Primary must hold routing, not just chat.</p>
+      </div>
+      <div class="loop-step">
+        <div class="n">03 · Agent readiness</div>
+        <h4>Handoffs as state</h4>
+        <p>Scouts are agent-as-tool. Re-measure on the new primary; do not lean on stale Qwen 10/11.</p>
+      </div>
+    </div>
+    <div class="callout info reveal reveal-d4">
+      <b>Upgrade case:</b> move the docs/orch primary off Gemma 4 E4B to a larger, more consistent model (still Kubeflow / KServe / vLLM where we can), and keep small models for workers — not as the whole agent.
+    </div>
+    <p class="note reveal reveal-d5">Rollback weight today: Qwen2.5-7B-Instruct-AWQ. Both fit one A10 — shared fit is not the result.</p>
+  </div>
+</section>
+
+<!-- 4. Infra / GPUs -->
+<section class="slide" id="s4">
+  <div class="slide-content frame">
+    <p class="eyebrow reveal">Live cluster inventory · context-cyadjug4daa · Dec 18, 2026</p>
+    <h2 class="reveal reveal-d1">Infra we have: 4× NVIDIA A10, 2 free now</h2>
+    <div class="stat-row reveal reveal-d2">
+      <div class="stat">
+        <div class="v">2 free</div>
+        <div class="l">of 4 allocatable nvidia.com/gpu<br>measured: allocatable − pod requests</div>
+      </div>
+      <div class="stat">
+        <div class="v">4 A10</div>
+        <div class="l">product via OCI instance type<br>no nvidia.com/gpu.product label</div>
+      </div>
+      <div class="stat">
+        <div class="v">0</div>
+        <div class="l">H100 / B200 / D100-class<br>none present on any node</div>
+      </div>
+    </div>
+    <div class="infra-grid reveal reveal-d3">
+      <table class="table">
+        <thead>
+          <tr><th>Node</th><th>Type</th><th>Alloc</th><th>In use</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">10.0.10.102</td>
+            <td>VM.GPU.A10.1</td>
+            <td>1</td>
+            <td>1 · llm-predictor (ml-infra)</td>
+          </tr>
+          <tr>
+            <td class="mono">10.0.10.59</td>
+            <td>VM.GPU.A10.1</td>
+            <td>1</td>
+            <td>1 · llm-judge (ml-infra)</td>
+          </tr>
+          <tr>
+            <td class="mono">10.0.10.66</td>
+            <td>VM.GPU.A10.2</td>
+            <td>2</td>
+            <td class="ok">0 · free</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="col hi">
+        <h3>Also on the cluster</h3>
+        <ul>
+          <li>6 Ready nodes total · 3× GPU + 3× VM.Standard.E3.Flex CPU</li>
+          <li>nvidia-gpu-device-plugin DS (3/3) · OKE DCGM exporter</li>
+          <li>No ResourceQuota objects cluster-wide</li>
+          <li>Namespaces include docs-agent, ml-infra, kubeflow, slm-eval, flo-web</li>
+          <li>GPU taint: nvidia.com/gpu=present:NoSchedule on A10.1 nodes</li>
+        </ul>
+      </div>
+    </div>
+    <p class="note reveal reveal-d4">
+      How counted: sum node allocatable nvidia.com/gpu (=4) minus Running pod limits requesting nvidia.com/gpu (=2 in ml-infra). Free capacity = 2, both on 10.0.10.66 (A10.2).
+    </p>
+  </div>
+</section>
+
+<!-- 5. RouterPlus -->
+<section class="slide" id="s5">
+  <div class="slide-content frame">
+    <p class="eyebrow reveal">Cloud experiment · complement, not the F5 self-host story</p>
+    <h2 class="reveal reveal-d1">RouterPlus: A/B a stronger primary without waiting on GPUs</h2>
+    <p class="lede reveal reveal-d2">
+      Config-only path: point a non-prod ModelConfig at https://api.routerplus.com/v1. Keep in-cluster Gemma for the self-hosted narrative.
+    </p>
+    <div class="why reveal reveal-d3">
+      <article>
+        <div class="n">Complement first</div>
+        <h4>Orch / docs ModelConfig only</h4>
+        <p>OpenAI-compatible chat + tools. No agent code change if kagent keeps speaking Chat Completions. Workers can stay on llm-judge.</p>
+      </article>
+      <article>
+        <div class="n">Data leaves the cluster</div>
+        <h4>Say it in the same breath</h4>
+        <p>Prompts and tool payloads go to RouterPlus (and upstream providers). Label it a cloud routing experiment — not on-prem inference.</p>
+      </article>
+      <article>
+        <div class="n">Candidate ids</div>
+        <h4>Mid models over E4B cousins</h4>
+        <p>e.g. qwen3.8-27b / kimi-k2.7-code / glm flash for agent replace tests; gemma-4-26b/31b for family continuity demos — not the same weights as local E4B.</p>
+      </article>
+      <article>
+        <div class="n">Budget</div>
+        <h4>~$20 is enough to smoke</h4>
+        <p>Auth + tool completions + slim harness; not a full frontier bakeoff. Re-eval tool JSON quality — local gemma4 parser is known-good.</p>
+      </article>
+    </div>
+    <div class="callout warn reveal reveal-d4">
+      <b>Caveat for the room:</b> RouterPlus is how we experiment on upgrade candidates while A10 capacity stays on the self-hosted SLM story. It is not a substitute for shipping one consistent primary profile.
+    </div>
+  </div>
+</section>
+
+<!-- 6. The ask -->
+<section class="slide" id="s6">
+  <div class="slide-content">
+    <p class="eyebrow reveal">The ask</p>
+    <h2 class="reveal reveal-d1">Upgrade the primary. Keep SLMs as scouts — not the whole agent.</h2>
+    <p class="lede reveal reveal-d2">
+      We have 2 free A10s now and a clear inconsistency signal on E4B. Ask the room for air cover to change the primary, not another laptop PoC.
+    </p>
+    <div class="asks reveal reveal-d3">
+      <div class="ask">
+        <div class="n">ASK 1 · Primary model</div>
+        <p>Authorize moving docs/orch off Gemma 4 E4B to a larger consistent primary (in-cluster on free A10s and/or staged RouterPlus A/B).</p>
+      </div>
+      <div class="ask">
+        <div class="n">ASK 2 · One shipped profile</div>
+        <p>Stop shipping think-off when think-on is the gate that passes. Gate and default must match before we claim the agent is ready.</p>
+      </div>
+      <div class="ask">
+        <div class="n">ASK 3 · Re-measure scouts</div>
+        <p>Re-run the frozen 11-set after the primary change. Retire the Qwen-only 10/11 claim for live Gemma.</p>
+      </div>
+    </div>
+    <div class="links reveal reveal-d4">
+      <span class="link"><b>Close line</b> what it takes to trust a small model</span>
+      <span class="link"><b>Not</b> “we self-hosted it”</span>
+      <span class="link"><b>Infra</b> 2/4 A10 free · no H100/B200</span>
+    </div>
+  </div>
+</section>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll(".slide"));
+  var total = slides.length;
+  var dots = document.getElementById("dots");
+  var idx = document.getElementById("idx");
+  var progressBar = document.getElementById("progress");
+  var current = 0;
+
+  slides.forEach(function (_, i) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "nav-dot";
+    b.setAttribute("aria-label", "Slide " + (i + 1));
+    b.addEventListener("click", function () {
+      slides[i].scrollIntoView({ behavior: "smooth" });
+    });
+    dots.appendChild(b);
+  });
+  var dotEls = Array.prototype.slice.call(dots.children);
+
+  function setActive(i) {
+    current = i;
+    idx.textContent = (i + 1) + " / " + total;
+    dotEls.forEach(function (d, j) { d.classList.toggle("active", j === i); });
+    slides[i].querySelectorAll(".reveal").forEach(function (el) { el.classList.add("in"); });
+  }
+
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && e.intersectionRatio > 0.55) {
+        setActive(slides.indexOf(e.target));
+      }
+    });
+  }, { threshold: [0.55] });
+  slides.forEach(function (s) { io.observe(s); });
+
+  window.addEventListener("scroll", function () {
+    var h = document.documentElement.scrollHeight - window.innerHeight;
+    progressBar.style.width = (h > 0 ? (window.scrollY / h) * 100 : 0) + "%";
+  }, { passive: true });
+
+  document.addEventListener("keydown", function (e) {
+    var keys = {
+      ArrowDown: 1, PageDown: 1, " ": 1, ArrowRight: 1,
+      ArrowUp: -1, PageUp: -1, ArrowLeft: -1
+    };
+    if (e.key in keys) {
+      e.preventDefault();
+      var t = Math.min(Math.max(current + keys[e.key], 0), total - 1);
+      slides[t].scrollIntoView({ behavior: "smooth" });
+    } else if (e.key === "Home") {
+      slides[0].scrollIntoView({ behavior: "smooth" });
+    } else if (e.key === "End") {
+      slides[total - 1].scrollIntoView({ behavior: "smooth" });
+    }
+  });
+
+  setActive(0);
+  slides[0].querySelectorAll(".reveal").forEach(function (el) { el.classList.add("in"); });
+})();
+</script>
+</body>
+</html>
