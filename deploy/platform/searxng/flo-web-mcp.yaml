@@ -1,0 +1,313 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flo-web-mcp-code
+  namespace: docs-agent
+data:
+  server.py: |
+    """Minimal allowlisted web MCP for Flo (SearXNG-backed)."""
+    from __future__ import annotations
+
+    import json
+    import os
+    import re
+    from urllib.parse import urlparse
+
+    import httpx
+    from fastmcp import FastMCP
+
+    SEARX = os.getenv("SEARXNG_URL", "http://searxng.flo-web.svc.cluster.local:8080").rstrip("/")
+    # Slightly loose Kubeflow ecosystem allowlist (still not open web).
+    ALLOW_HOSTS = {
+        "www.kubeflow.org",
+        "kubeflow.org",
+        "blog.kubeflow.org",
+        "trainer.kubeflow.org",
+        "pipelines.kubeflow.org",
+        "www.kserve.org",
+        "kserve.org",
+        "github.com",
+        "raw.githubusercontent.com",
+        "ghcr.io",
+        "artifacthub.io",
+    }
+    ALLOW_GH_ORGS = {
+        "kubeflow",
+        "kserve",
+        "kubeflow-incubator",
+        "kubeflow-manifests",
+    }
+    # artifacthub.io paths must mention kubeflow/kserve to pass
+    ALLOW_PATH_HINTS = ("kubeflow", "kserve", "katib", "trainer", "pipelines")
+
+    # Always-available seeds when meta-search engines are down (OSS / allowlisted).
+    SEED_HITS = [
+        {
+            "keys": ("helm", "chart", "artifacthub", "artifact hub"),
+            "title": "Kubeflow Helm chart — Artifact Hub",
+            "url": "https://artifacthub.io/packages/helm/kubeflow/kubeflow",
+            "span": "Community Kubeflow Helm package on Artifact Hub.",
+        },
+        {
+            "keys": ("helm", "chart"),
+            "title": "kubeflow-incubator/charts",
+            "url": "https://github.com/kubeflow-incubator/charts",
+            "span": "Helm charts for Kubeflow components (incubator).",
+        },
+        {
+            "keys": ("install", "manifest", "kustomize"),
+            "title": "Installing Kubeflow",
+            "url": "https://www.kubeflow.org/docs/started/installing-kubeflow/",
+            "span": "Official install paths: subprojects, community distro, vendor packages.",
+        },
+        {
+            "keys": ("katib",),
+            "title": "Katib overview",
+            "url": "https://www.kubeflow.org/docs/components/katib/overview/",
+            "span": "Katib hyperparameter tuning on Kubeflow.",
+        },
+        {
+            "keys": ("kserve",),
+            "title": "KServe",
+            "url": "https://github.com/kserve/kserve",
+            "span": "KServe model serving for Kubeflow.",
+        },
+        {
+            "keys": ("blog", "release"),
+            "title": "Kubeflow blog",
+            "url": "https://blog.kubeflow.org/",
+            "span": "Official Kubeflow blog / release notes.",
+        },
+        {
+            "keys": ("workspace", "workspaces"),
+            "title": "Kubeflow Workspaces overview",
+            "url": "https://www.kubeflow.org/docs/components/workspaces/overview/",
+            "span": "Workspaces: multi-user development environments on Kubeflow.",
+        },
+        {
+            "keys": ("workspace", "workspaces"),
+            "title": "Workspaces getting started",
+            "url": "https://www.kubeflow.org/docs/components/workspaces/",
+            "span": "Operator and contributor guides for Kubeflow Workspaces.",
+        },
+    ]
+
+    mcp = FastMCP("Flo Web MCP")
+
+    def _allowed(url: str) -> bool:
+        try:
+            u = urlparse(url)
+        except Exception:
+            return False
+        host = (u.hostname or "").lower()
+        path = (u.path or "").lower()
+        if host not in ALLOW_HOSTS:
+            if not (host.endswith(".kubeflow.org") or host.endswith(".kserve.org")):
+                return False
+        if host in {"github.com", "raw.githubusercontent.com"}:
+            parts = [p for p in path.split("/") if p]
+            if len(parts) < 1 or parts[0].lower() not in ALLOW_GH_ORGS:
+                return False
+        if host == "artifacthub.io":
+            if not any(h in path for h in ALLOW_PATH_HINTS):
+                return False
+        if host == "ghcr.io":
+            if not any(h in path for h in ("kubeflow", "kserve")):
+                return False
+        return True
+
+    def _rank(query: str, url: str) -> int:
+        q_l = (query or "").lower()
+        u_l = (url or "").lower()
+        rank = 0
+        wants_helm = any(k in q_l for k in ("helm", "chart", "artifact hub", "artifacthub"))
+        if wants_helm:
+            if "artifacthub.io" in u_l and "/helm/" in u_l:
+                rank += 100
+            if "kubeflow-incubator/charts" in u_l:
+                rank += 80
+            if "helm" in u_l or "chart" in u_l:
+                rank += 40
+        if "kubeflow.org" in u_l:
+            rank += 10
+        if "github.com/kubeflow" in u_l or "github.com/kserve" in u_l:
+            rank += 8
+        return rank
+
+    def _searx(query: str, engines: str | None = None) -> dict:
+        params = {"q": query, "format": "json"}
+        if engines:
+            params["engines"] = engines
+        r = httpx.get(f"{SEARX}/search", params=params, timeout=30.0)
+        r.raise_for_status()
+        return r.json()
+
+    def _seeds_for(query: str) -> list[dict]:
+        q_l = (query or "").lower()
+        out = []
+        for seed in SEED_HITS:
+            if any(k in q_l for k in seed["keys"]):
+                out.append(
+                    {
+                        "title": seed["title"],
+                        "url": seed["url"],
+                        "span": seed["span"],
+                    }
+                )
+        return out
+
+    @mcp.tool()
+    def web_search(query: str, max_results: int = 5) -> str:
+        """Search allowlisted Kubeflow web sources via SearXNG (GitHub-first)."""
+        q = (query or "").strip()
+        if not q:
+            return json.dumps({"results": [], "error": "empty query"})
+
+        # No site: operators — those empty the index when Brave/DDG/Google are banned.
+        # Prefer github engine (works from DC); fall back to default engine set.
+        attempts = [
+            ("github", f"{q} kubeflow OR kserve"),
+            (None, f"{q} kubeflow"),
+        ]
+        scored: list[tuple[int, dict]] = []
+        query_used = q
+        errors: list[str] = []
+        seen: set[str] = set()
+
+        for engines, qq in attempts:
+            try:
+                data = _searx(qq, engines=engines)
+            except Exception as e:
+                errors.append(f"{engines or 'default'}:{e}")
+                continue
+            query_used = qq if engines else query_used
+            for item in data.get("results") or []:
+                url = item.get("url") or ""
+                if not url or url in seen or not _allowed(url):
+                    continue
+                seen.add(url)
+                scored.append(
+                    (
+                        _rank(q, url),
+                        {
+                            "title": item.get("title") or url,
+                            "url": url,
+                            "span": (item.get("content") or "")[:400],
+                        },
+                    )
+                )
+            if scored:
+                break
+
+        # Curated allowlisted seeds when engines return nothing useful
+        for seed in _seeds_for(q):
+            url = seed["url"]
+            if url in seen or not _allowed(url):
+                continue
+            seen.add(url)
+            scored.append((_rank(q, url) + 50, seed))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        limit = max(1, min(int(max_results or 5), 8))
+        out = [row for _, row in scored[:limit]]
+        payload = {"results": out, "query_used": query_used}
+        if errors and not out:
+            payload["error"] = "; ".join(errors)
+        if not out:
+            payload["note"] = "no allowlisted hits; engines may be rate-limited"
+        return json.dumps(payload)
+
+    @mcp.tool()
+    def web_fetch(url: str, max_chars: int = 4000) -> str:
+        """Fetch an allowlisted URL and return plain text excerpt."""
+        target = (url or "").strip()
+        if not _allowed(target):
+            return json.dumps({"error": "url not on Flo allowlist", "url": target})
+        try:
+            r = httpx.get(
+                target,
+                timeout=30.0,
+                follow_redirects=True,
+                headers={"User-Agent": "flo-web-mcp/1.0"},
+            )
+            r.raise_for_status()
+            text = r.text
+        except Exception as e:
+            return json.dumps({"error": str(e), "url": target})
+        # crude HTML strip
+        text = re.sub(r"(?is)<script.*?>.*?</script>", " ", text)
+        text = re.sub(r"(?is)<style.*?>.*?</style>", " ", text)
+        text = re.sub(r"(?is)<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return json.dumps(
+            {
+                "url": target,
+                "title": target,
+                "span": text[: max(500, min(int(max_chars or 4000), 8000))],
+            }
+        )
+
+    if __name__ == "__main__":
+        # Streamable HTTP for kagent RemoteMCPServer
+        mcp.run(transport="http", host="0.0.0.0", port=8000)
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flo-web-mcp
+  namespace: docs-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flo-web-mcp
+  template:
+    metadata:
+      labels:
+        app: flo-web-mcp
+    spec:
+      containers:
+        - name: mcp
+          image: mirror.gcr.io/library/python:3.12-slim
+          command:
+            - /bin/sh
+            - -c
+            - |
+              pip install --no-cache-dir -q 'fastmcp>=2.0' httpx \
+                && python /app/server.py
+          env:
+            - name: SEARXNG_URL
+              value: http://searxng.flo-web.svc.cluster.local:8080
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - name: code
+              mountPath: /app
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 768Mi
+      volumes:
+        - name: code
+          configMap:
+            name: flo-web-mcp-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flo-web-mcp
+  namespace: docs-agent
+spec:
+  selector:
+    app: flo-web-mcp
+  ports:
+    - port: 8000
+      targetPort: 8000

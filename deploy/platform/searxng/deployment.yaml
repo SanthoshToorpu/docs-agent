@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flo-web
+  labels:
+    app.kubernetes.io/name: flo-web
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-settings
+  namespace: flo-web
+data:
+  settings.yml: |
+    use_default_settings: true
+    general:
+      instance_name: "Flo SearXNG"
+      enable_metrics: false
+      contact_url: "https://www.kubeflow.org/"
+    search:
+      safe_search: 0
+      formats:
+        - html
+        - json
+      default_lang: "en"
+    server:
+      secret_key: "flo-searxng-change-me"
+      limiter: false
+      image_proxy: false
+    engines:
+      # General engines — verified working from cluster egress (2026-12-18)
+      - name: brave
+        disabled: false
+      - name: duckduckgo
+        disabled: false
+      # Still blocked / CAPTCHA from DC IPs
+      - name: google
+        disabled: true
+      - name: google cse
+        disabled: true
+      - name: github
+        disabled: false
+      - name: wikipedia
+        disabled: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: flo-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+    spec:
+      containers:
+        - name: searxng
+          image: docker.io/searxng/searxng:latest
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/searxng/settings.yml
+              subPath: settings.yml
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: settings
+          configMap:
+            name: searxng-settings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: flo-web
+spec:
+  selector:
+    app: searxng
+  ports:
+    - port: 8080
+      targetPort: 8080
