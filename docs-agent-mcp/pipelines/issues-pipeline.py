@@ -38,7 +38,8 @@ def download_github_issues(
     state: str,
     max_issues_per_repo: int,
     github_token: str,
-    issues_data: dsl.Output[dsl.Dataset]
+    issues_data: dsl.Output[dsl.Dataset],
+    since: str = "",
 ):
     """Fetch GitHub issues and comments from multiple repos for RAG indexing.
 
@@ -52,9 +53,12 @@ def download_github_issues(
         repos: Comma-separated list of repos (e.g., "kubeflow/kubeflow,kubeflow/pipelines")
         labels: Comma-separated labels to filter (e.g., "kind/bug,kind/question")
         state: Issue state - "open", "closed", or "all"
-        max_issues_per_repo: Maximum issues to fetch per repository
+        max_issues_per_repo: Maximum issues to fetch per repository (safety valve)
         github_token: GitHub personal access token for API authentication
         issues_data: Output dataset path (JSONL)
+        since: Optional ISO 8601 UTC watermark (YYYY-MM-DDTHH:MM:SSZ). When set,
+            GitHub returns issues last *updated* after this time and the fetch
+            uses sort=updated&direction=desc for incremental ingest.
     """
     import requests
     import json
@@ -73,8 +77,13 @@ def download_github_issues(
     else:
         print("WARNING: No github_token or Github_Pat env set; rate limits will be low (60 req/hr)")
 
+    since = (since or "").strip()
+    if since:
+        print(f"Incremental fetch since={since} sort=updated direction=desc")
+
     headers = {"Authorization": f"token {github_token}"} if github_token else {}
     all_issues = []
+    max_updated_at_iso = ""
 
     def api_request(url, params=None):
         """Make GitHub API request with rate limit handling."""
@@ -166,8 +175,14 @@ def download_github_issues(
                 "state": state,
                 "labels": labels,
                 "per_page": 100,
-                "page": page
+                "page": page,
             }
+            # Incremental: since filters on updated_at; sort=updated keeps the
+            # max_issues safety valve from preferring newest-created only.
+            if since:
+                params["since"] = since
+                params["sort"] = "updated"
+                params["direction"] = "desc"
 
             issues = api_request(url, params)
             if not issues:
@@ -179,12 +194,17 @@ def download_github_issues(
 
                 labels_str = ", ".join([l["name"] for l in issue.get("labels", [])])
                 issue_url = issue.get("html_url", "")
-                created_at = issue.get("created_at", "")[:10]
-                updated_at = issue.get("updated_at", "")[:10]
+                created_at_iso = issue.get("created_at", "") or ""
+                updated_at_iso = issue.get("updated_at", "") or ""
+                created_at = created_at_iso[:10]
+                updated_at = updated_at_iso[:10]
                 title = issue.get("title", "") or ""
                 issue_number = int(issue["number"])
                 issue_state = issue.get("state", "") or ""
                 body = issue.get("body", "") or ""
+
+                if updated_at_iso and updated_at_iso > max_updated_at_iso:
+                    max_updated_at_iso = updated_at_iso
 
                 comments = []
                 if issue.get("comments", 0) > 0:
@@ -208,6 +228,7 @@ def download_github_issues(
                     "issue_labels": labels_str,
                     "created_at": created_at,
                     "updated_at": updated_at,
+                    "updated_at_iso": updated_at_iso,
                     "body": body,
                     "comments": comments,
                 })
@@ -221,6 +242,8 @@ def download_github_issues(
         print(f"  Fetched {len(repo_issues)} issues from {repo}")
 
     print(f"Total issues fetched: {len(all_issues)}")
+    if max_updated_at_iso:
+        print(f"WATERMARK_CANDIDATE max_updated_at={max_updated_at_iso}")
 
     with open(issues_data.path, 'w', encoding='utf-8') as f:
         for issue_data in all_issues:
@@ -423,20 +446,43 @@ def chunk_and_embed_issues(
 
     print(f"Total chunks: {len(records)}; requesting embeddings from TEI service...")
 
-    max_tei_chars = 1000
+    import os
+    # Dense issue markdown (stack traces, YAML, logs) can tokenize past TEI's
+    # 384-token ceiling at 1000 chars → HTTP 413. Default 500; on 413, shrink.
+    max_tei_chars = int(os.environ.get("MAX_TEI_INPUT_CHARS", "500"))
+    print(f"TEI truncate max_chars={max_tei_chars} batch_size={embedding_batch_size}")
     for i in range(0, len(records), embedding_batch_size):
         batch = records[i:i + embedding_batch_size]
-        texts = [r["content_text"][:max_tei_chars] for r in batch]
-        response = requests.post(
-            embeddings_service_url,
-            json={"inputs": texts},
-            headers={"Content-Type": "application/json"},
-            timeout=120,
-        )
-        response.raise_for_status()
-        vectors = response.json()
+        chars = max_tei_chars
+        vectors = None
+        while chars >= 64:
+            texts = [r["content_text"][:chars] for r in batch]
+            response = requests.post(
+                embeddings_service_url,
+                json={"inputs": texts},
+                headers={"Content-Type": "application/json"},
+                timeout=120,
+            )
+            if response.status_code == 413:
+                next_chars = max(64, chars // 2)
+                print(
+                    f"TEI 413 at batch_start={i} chars={chars}; "
+                    f"retrying with chars={next_chars}"
+                )
+                chars = next_chars if next_chars < chars else chars - 32
+                continue
+            response.raise_for_status()
+            vectors = response.json()
+            break
+        if vectors is None:
+            raise RuntimeError(
+                f"TEI 413 persisted for batch starting at {i} "
+                f"(tried down to {chars} chars)"
+            )
         for idx, vector in enumerate(vectors):
             batch[idx]["embedding"] = vector
+
+    print(f"Embedded {len(records)} issue chunks")
 
     with open(embedded_data.path, 'w', encoding='utf-8') as f:
         for record in records:
@@ -602,6 +648,7 @@ def github_issues_rag_pipeline(
     state: str = "all",
     max_issues_per_repo: int = 200,
     github_token: str = "",
+    since: str = "",
     chunk_size: int = 1500,
     chunk_overlap: int = 150,
     embeddings_service_url: str = (
@@ -618,6 +665,7 @@ def github_issues_rag_pipeline(
         state=state,
         max_issues_per_repo=max_issues_per_repo,
         github_token=github_token,
+        since=since,
     )
 
     if k8s is not None:
