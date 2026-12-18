@@ -172,6 +172,7 @@ def chunk_and_embed_code(
     Oversized chunks are sub-split with RecursiveCharacterTextSplitter.
     """
     import json
+    import os
     import re
     import ast as ast_module
     import yaml
@@ -384,18 +385,39 @@ def chunk_and_embed_code(
 
     print(f"Created {len(records)} code chunks; requesting embeddings from TEI service...")
 
-    max_tei_chars = 1000
+    # Dense YAML/CRDs/SVG path data tokenize past TEI's 384-token ceiling at
+    # 1000 (and sometimes 600) chars → HTTP 413. Prefer env override; default
+    # 500. On 413, retry the batch with progressively smaller per-input caps.
+    max_tei_chars = int(os.environ.get("MAX_TEI_INPUT_CHARS", "500"))
+    print(f"TEI truncate max_chars={max_tei_chars} batch_size={embedding_batch_size}")
     for i in range(0, len(records), embedding_batch_size):
         batch = records[i:i + embedding_batch_size]
-        texts = [r["content_text"][:max_tei_chars] for r in batch]
-        response = requests.post(
-            embeddings_service_url,
-            json={"inputs": texts},
-            headers={"Content-Type": "application/json"},
-            timeout=120,
-        )
-        response.raise_for_status()
-        vectors = response.json()
+        chars = max_tei_chars
+        vectors = None
+        while chars >= 64:
+            texts = [r["content_text"][:chars] for r in batch]
+            response = requests.post(
+                embeddings_service_url,
+                json={"inputs": texts},
+                headers={"Content-Type": "application/json"},
+                timeout=120,
+            )
+            if response.status_code == 413:
+                next_chars = max(64, chars // 2)
+                print(
+                    f"TEI 413 at batch_start={i} chars={chars}; "
+                    f"retrying with chars={next_chars}"
+                )
+                chars = next_chars if next_chars < chars else chars - 32
+                continue
+            response.raise_for_status()
+            vectors = response.json()
+            break
+        if vectors is None:
+            raise RuntimeError(
+                f"TEI 413 persisted for batch starting at {i} "
+                f"(tried down to {chars} chars)"
+            )
         for idx, vector in enumerate(vectors):
             batch[idx]["embedding"] = vector
 
@@ -560,7 +582,12 @@ def store_code_milvus(
 )
 def code_rag_pipeline(
     repos: str = "kubeflow/manifests",
-    directory_paths: str = "apps/pipeline/upstream,apps/katib,common/istio,apps/jupyter",
+    # apps/jupyter retained for older manifests trees; HEAD uses applications/notebooks-v1
+    # (spawner_ui_config workspace PVC default storage: 5Gi).
+    directory_paths: str = (
+        "apps/pipeline/upstream,apps/katib,common/istio,apps/jupyter,"
+        "applications/notebooks-v1"
+    ),
     file_extensions: str = "yaml,yml,py,json",
     github_token: str = "",
     chunk_size: int = 1000,
