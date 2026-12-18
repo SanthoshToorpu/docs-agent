@@ -78,9 +78,14 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         issue_state = entity.get("issue_state", "")
         labels = entity.get("issue_labels", "")
         if issue_num:
-            entry += f"\n**Issue:** #{issue_num}"
-        if issue_state:
-            entry += f" ({issue_state})"
+            head = f"#{issue_num}"
+            if repo_name:
+                head += f" {repo_name}"
+            if issue_state:
+                head += f" ({issue_state})"
+            entry += f"\n**Issue:** {head}"
+        elif issue_state:
+            entry += f"\n**State:** {issue_state}"
         if labels:
             entry += f"\n**Labels:** {labels}"
 
@@ -117,6 +122,12 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         name = entity.get("resource_name", "")
         ns = entity.get("resource_namespace", "")
         ftype = entity.get("file_type", "")
+        repo = entity.get("repo_name", "")
+        file_path = entity.get("file_path", "")
+        if repo:
+            entry += f"\n**Repo:** {repo}"
+        if file_path:
+            entry += f"\n**Path:** {file_path}"
         if kind or name:
             entry += f"\n**Resource:** {kind}"
             if name:
@@ -134,7 +145,8 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
             "url": entity.get("citation_url", ""),
             "score": hit["distance"],
         }
-        file_path = entity.get("file_path")
+        if repo:
+            citation["repo_name"] = repo
         if file_path:
             citation["file_path"] = file_path
         if kind:
