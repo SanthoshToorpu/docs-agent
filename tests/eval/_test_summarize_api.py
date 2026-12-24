@@ -1,4 +1,5 @@
 """Unit + optional live tests for frontend/demo/summarize_api.py (LOCAL)."""
+
 from __future__ import annotations
 
 import json

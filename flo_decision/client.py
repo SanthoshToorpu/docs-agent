@@ -1,20 +1,24 @@
-"""Keep-alive client for RouterPlus `POST /v1/decisions` (stdlib only). Never logs the key."""
+"""Bounded HTTP transport for Flo's internal CPU classifier."""
 
 from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
-import socket
-import ssl
-import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-DEFAULT_URL = "https://api.routerplus.com/v1/decisions"
-DEFAULT_MODEL = "typesafe/jev-1.13"
+from flo_decision.questions import LANES
+
+
+def flag(name: str, default: str = "false") -> bool:
+    value = os.getenv(name, default).strip().lower()
+    if value not in ("true", "false"):
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
 
 
 @dataclass
@@ -26,84 +30,75 @@ class DecisionResult:
     error: str | None = None
 
 
-class DecisionsClient:
-    """One persistent HTTPS connection per thread; reconnects once on a stale socket."""
+def scores_to_answers(scores):
+    """Validate before converting the model's relative weights to policy signals."""
+    if not isinstance(scores, dict) or not scores or set(scores) - set(LANES):
+        raise ValueError("no usable lanes")
+    if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in scores.values()):
+        raise ValueError("invalid score")
+    if not math.isclose(sum(scores.values()), 1.0, abs_tol=1e-5):
+        raise ValueError("invalid total")
+    answers = {"category": {"choice": max(scores, key=scores.get), "probabilities": scores}}
+    answers.update({"need_" + lane: {"noul": score} for lane, score in scores.items()})
+    return {"answers": answers}
 
-    def __init__(
-        self,
-        api_key: str,
-        url: str = DEFAULT_URL,
-        model: str = DEFAULT_MODEL,
-        timeout_s: float = 0.8,
-    ) -> None:
-        if not api_key:
-            raise ValueError("RouterPlus API key is empty")
-        self._key = api_key
+
+class DecisionsClient:
+    def __init__(self, url, model, timeout_s):
         parts = urlsplit(url)
-        self._host = parts.hostname or ""
-        self._port = parts.port or 443
-        self._path = parts.path or "/v1/decisions"
-        self.model = model
-        self.timeout_s = timeout_s
-        self._local = threading.local()
-        self._ctx = ssl.create_default_context()
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.path not in ("", "/")
+            or parts.query
+            or parts.fragment
+            or not model
+            or not 0 < timeout_s <= 30
+        ):
+            raise ValueError("invalid internal decision service configuration")
+        self.connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        self.host, self.port = parts.hostname, parts.port
+        self.model, self.timeout_s = model, timeout_s
 
     @classmethod
-    def from_env(cls) -> "DecisionsClient":
-        base = os.environ.get("ROUTERPLUS_BASE_URL", "https://api.routerplus.com/v1").rstrip("/")
-        path = os.environ.get("ROUTERPLUS_DECISIONS_PATH", "/decisions")
+    def from_env(cls):
         return cls(
-            api_key=os.environ.get("ROUTERPLUS_API_KEY", ""),
-            url=base + path,
-            model=os.environ.get("ROUTERPLUS_DECISION_MODEL", DEFAULT_MODEL),
-            timeout_s=float(os.environ.get("JEV_TIMEOUT_S", "0.8")),
+            os.getenv("DECISION_MODEL_URL", "http://flo-decision:8080"),
+            os.getenv("DECISION_MODEL_NAME", "flo-decision"),
+            float(os.getenv("DECISION_TIMEOUT_SECONDS", "0.8")),
         )
 
-    def _conn(self, fresh: bool = False) -> http.client.HTTPSConnection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None or fresh:
-            if conn is not None:
-                conn.close()
-            conn = http.client.HTTPSConnection(
-                self._host, self._port, timeout=self.timeout_s, context=self._ctx
-            )
-            self._local.conn = conn
-        return conn
-
-    def decide(self, state: dict[str, Any], questions: dict[str, Any]) -> DecisionResult:
-        payload = json.dumps({"model": self.model, "state": state, "questions": questions}).encode()
-        headers = {
-            "Authorization": f"Bearer {self._key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Connection": "keep-alive",
-        }
-        t0 = time.perf_counter()
-        for attempt in (0, 1):
-            conn = self._conn(fresh=attempt == 1)
-            try:
-                conn.request("POST", self._path, body=payload, headers=headers)
-                resp = conn.getresponse()
-                raw = resp.read()
-                ms = (time.perf_counter() - t0) * 1000
-                if resp.status != 200:
-                    return DecisionResult(False, ms, resp.status, None, f"HTTP {resp.status}")
-                return DecisionResult(True, ms, 200, json.loads(raw))
-            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
-                if attempt == 0 and (time.perf_counter() - t0) < self.timeout_s:
-                    continue
-                return DecisionResult(False, (time.perf_counter() - t0) * 1000, None, None, "disconnected")
-            except (socket.timeout, TimeoutError):
-                self._conn(fresh=True)
-                return DecisionResult(False, (time.perf_counter() - t0) * 1000, None, None, "timeout")
-            except (OSError, ValueError, http.client.HTTPException) as exc:
-                self._conn(fresh=True)
-                return DecisionResult(False, (time.perf_counter() - t0) * 1000, None, None, type(exc).__name__)
-        return DecisionResult(False, (time.perf_counter() - t0) * 1000, None, None, "unreachable")
-
-    def warm(self) -> DecisionResult:
-        return self.decide({"user_query": "hi"}, {"needs_retrieval": {
-            "type": "noul",
-            "instructions": "Does `user_query` need retrieval?",
-            "criteria": {"true": "yes", "false": "no"},
-        }})
+    def decide(self, state):
+        start = time.monotonic()
+        status = result = error = None
+        conn = self.connection(self.host, self.port, timeout=self.timeout_s)
+        try:
+            payload = json.dumps(
+                {"model": self.model, "query": state["user_query"], "previous_lanes": state.get("previous_lanes", [])}
+            ).encode()
+            conn.request("POST", "/v1/decisions", payload, {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            status = response.status
+            if status != 200:
+                error = "http_error"
+            else:
+                raw = response.read(16385)
+                if len(raw) > 16384:
+                    raise ValueError
+                data = json.loads(raw)
+                if data["model"] != self.model:
+                    raise ValueError
+                if data["scores"] == {}:
+                    error = "deferred"
+                else:
+                    result = scores_to_answers(data["scores"])
+        except TimeoutError:
+            error = "timeout"
+        except (ValueError, KeyError, TypeError, RecursionError):
+            error = "invalid_response"
+        except (OSError, http.client.HTTPException):
+            error = "unavailable"
+        finally:
+            conn.close()
+        return DecisionResult(result is not None, (time.monotonic() - start) * 1000, status, result, error)

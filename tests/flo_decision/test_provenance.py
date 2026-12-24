@@ -15,7 +15,9 @@ def test_owner_in_path_hosts_use_the_org():
     assert provenance("https://ghcr.io/kubeflow/notebook-controller")["source"] == "official"
     assert provenance("https://github.com/kubeflow-incubator/charts")["source"] == "incubator"
     assert provenance("https://github.com/someone/kubeflow-helm") == {
-        "source": "third-party", "publisher": "github.com/someone"}
+        "source": "third-party",
+        "publisher": "github.com/someone",
+    }
     assert provenance("https://kubeflow.github.io/spark-operator")["source"] == "official"
     assert provenance("https://someone.github.io/kubeflow-manifests")["source"] == "third-party"
 

@@ -1,4 +1,5 @@
 """Live probe: POST /api/summarize on flo_cors_proxy (:18090) with over-threshold history."""
+
 from __future__ import annotations
 
 import json
@@ -7,7 +8,7 @@ import urllib.request
 URL = "http://127.0.0.1:18090/api/summarize"
 
 # ~17k+ tokens via chars/4 estimate → over 16384 threshold
-pad = ("Kubeflow PVC notebook pipeline volume claim details. " * 200)
+pad = "Kubeflow PVC notebook pipeline volume claim details. " * 200
 messages = []
 for i in range(12):
     messages.append({"role": "user", "content": f"Turn {i}: explain PVC vs PV. {pad}"})

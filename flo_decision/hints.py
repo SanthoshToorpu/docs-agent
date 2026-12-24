@@ -1,6 +1,6 @@
 """Deterministic lane hints from the user text (stdlib only).
 
-Explicit corpus mentions and pasted incidents are cheap to detect exactly; JEV Nouls miss
+Explicit corpus mentions and pasted incidents are cheap to detect exactly; Decision Nouls miss
 some of them (e.g. "After checking GitHub issues ..." scored need_issues 0.18 on hard-08).
 """
 
@@ -15,7 +15,8 @@ _ISSUES = re.compile(
 )
 _DOCS = re.compile(r"\b(official )?(docs|documentation)\b", re.I)
 _CODE = re.compile(
-    r"\b(manifests?|kustomization|\.ya?ml\b|CRD|source code|repo(sitory)? path|charts?\b)",
+    r"\b(manifests?|kustomization|\.ya?ml\b|CRD|source code|repo(sitory)? path|charts?\b|"
+    r"install(?:ing)?\b.{0,80}\b(?:with|using|via)\b)",
     re.I,
 )
 _WEB = re.compile(
@@ -37,7 +38,7 @@ def lane_hints(user_text: str, web_chip: bool = False) -> dict[str, Any]:
         names.append("docs")
     if _CODE.search(user_text):
         names.append("code")
-    lines = [l for l in user_text.splitlines() if l.strip()]
+    lines = [lane for lane in user_text.splitlines() if lane.strip()]
     pasted = len(lines) >= 4 and len(_INCIDENT_LINE.findall(user_text)) >= 1
     return {
         "names_lanes": names,

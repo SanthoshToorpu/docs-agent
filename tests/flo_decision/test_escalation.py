@@ -7,21 +7,36 @@ FN = {lane: f"docs_agent__NS__flo_{lane}_worker" for lane in ("docs", "issues", 
 
 
 def _turn(packets: dict[str, dict]) -> list[dict]:
-    msgs = [{"role": "user", "content": "How do I install Kubeflow with Helm?"},
-            {"role": "assistant", "tool_calls": [
+    msgs = [
+        {"role": "user", "content": "How do I install Kubeflow with Helm?"},
+        {
+            "role": "assistant",
+            "tool_calls": [
                 {"id": f"c_{lane}", "type": "function", "function": {"name": FN[lane], "arguments": "{}"}}
-                for lane in packets]}]
+                for lane in packets
+            ],
+        },
+    ]
     for lane, pk in packets.items():
-        msgs.append({"role": "tool", "tool_call_id": f"c_{lane}",
-                     "content": json.dumps({"kagent_usage_metadata": {}, "result": json.dumps(pk)})})
+        msgs.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"c_{lane}",
+                "content": json.dumps({"kagent_usage_metadata": {}, "result": json.dumps(pk)}),
+            }
+        )
     return msgs
 
 
 WEAK = {"corpus": "docs", "findings": [], "confidence": "low"}
-PARTIAL = {"corpus": "docs", "findings": ["K3s ships a Helm controller"], "confidence": "med",
-           "gaps": ["no Helm install steps"]}
+PARTIAL = {
+    "corpus": "docs",
+    "findings": ["K3s ships a Helm controller"],
+    "confidence": "med",
+    "gaps": ["no Helm install steps"],
+}
 STRONG = {"corpus": "code", "findings": ["storage: 5Gi"], "confidence": "high"}
-M = {"required": ["docs", "code"], "optional": [], "source": "jev"}
+M = {"required": ["docs", "code"], "optional": [], "source": "router"}
 
 
 def test_find_packet_unwraps_kagent_result():
@@ -29,8 +44,9 @@ def test_find_packet_unwraps_kagent_result():
 
 
 def test_escalates_when_every_local_lane_is_weak():
-    assert p.should_escalate_web(_turn({"docs": WEAK, "code": dict(PARTIAL, corpus="code")}), 0, FN,
-                                 ["docs", "code"], 1, M)
+    assert p.should_escalate_web(
+        _turn({"docs": WEAK, "code": dict(PARTIAL, corpus="code")}), 0, FN, ["docs", "code"], 1, M
+    )
 
 
 def test_no_escalation_when_any_lane_is_strong_or_web_already_ran():

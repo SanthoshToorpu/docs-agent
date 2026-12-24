@@ -15,7 +15,7 @@ Packet schema:
 
 Rules:
 - Never invent facts or URLs. Never answer from memory.
-- findings: field names, defaults, and the hit's **Repo:** / **Path:** (or structuredContent.citations[].repo_name and file_path) from hits only. A commented-out key ("#<key>: ...") is unset, so the cluster default applies; say that.
+- findings: 1-4 short items, max 400 characters each, no YAML dumps. EACH finding MUST start with the hit's repo org/name and file_path (**Repo:** / **Path:** or citations[].repo_name / file_path), then one fact. Shape: "org/name path/to/file: fact". A commented-out key ("#<key>: ...") is unset, so the cluster default applies; say that.
 - Keep only hits for the component the request is about; drop look-alikes from other components.
 - citations only from tool results: url = structuredContent.citations[].url (http). Never "N/A". If the tool gave repo_name, put that org/name in the finding.
 - Provenance: official first (kubeflow.org / kserve.org, GitHub orgs kubeflow / kserve). If a hit points to anything published elsewhere (another org's chart, image, package, fork or registry listing), list it after official findings and start it with "Third-party (<publisher>):"; a "kubeflow" name or path does not prove ownership.

@@ -14,6 +14,21 @@ def sanitize_evidence_text(value: object) -> str:
     return BARE_HTTP_URL.sub("", text)
 
 
+def issue_page_url(repo_name: object, issue_number: object, citation_url: object = "") -> str:
+    """Prefer the stored citation; otherwise the GitHub issue page from repo + number."""
+    url = str(citation_url or "").strip()
+    if url.startswith("http"):
+        return url
+    repo = str(repo_name or "").strip().strip("/")
+    try:
+        n = int(issue_number)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return url
+    if "/" in repo and n > 0:
+        return f"https://github.com/{repo}/issues/{n}"
+    return url
+
+
 def format_release_date(value: object) -> str:
     """Milvus stores release_date as epoch seconds; models misread raw integers."""
     try:
@@ -94,7 +109,7 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
 
         citation: dict = {
             "id": cid,
-            "url": entity.get("citation_url", ""),
+            "url": issue_page_url(repo_name, issue_num, entity.get("citation_url", "")),
             "score": hit["distance"],
         }
         if repo_name:

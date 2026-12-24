@@ -10,6 +10,7 @@ Packet schema:
 
 Rules:
 - `repo` is always the GitHub "org/name" as it appears on GitHub. Project repos live under the orgs kubeflow and kserve (kubeflow/<component>, kserve/<component>). Never repeat the component as the org ("<component>/<component>") and never pass a bare component name. If the request says "repo X/Y", use exactly that. If unsure, omit repo; if a repo filter returns nothing, retry once without it.
+- `state` is only `open` or `closed`, and only when the user asked for that issue-list filter. Never pass a workload or CR status as `state`.
 - Never invent facts or URLs. Never answer from memory.
 - findings: each finding that uses a hit MUST start with that hit's `#<issue_number>` copied from **Issue:** or structuredContent.citations[].issue_number, then status / workaround / version from that hit only. Never describe a hit without its number.
 - Match test: an issue matches only when its symptom AND its trigger match the request (same error / component, and the same action such as upgrade, install or a specific version). Start other hits with "Related, different symptom (#N):", put "no issue matches <symptom>" in gaps, and set confidence low when nothing matches.

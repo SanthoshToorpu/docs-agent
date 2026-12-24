@@ -1,11 +1,11 @@
-"""Render the per-turn orch message: USER_PROMPT + JEV_DECISION + DO (stdlib only)."""
+"""Render the per-turn orch message: USER_PROMPT + FLO_DECISION + DO (stdlib only)."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-BLOCK_TAGS = ("USER_PROMPT", "JEV_DECISION", "DO", "MANDATED_TOOLS", "WEB_MANDATE")
+BLOCK_TAGS = ("USER_PROMPT", "FLO_DECISION", "DO", "MANDATED_TOOLS", "WEB_MANDATE")
 _TAG_RE = re.compile(r"\[/?(?:%s)\]|MANDATE_ERROR" % "|".join(BLOCK_TAGS), re.I)
 _WEB_CHIP_RE = re.compile(r"\[WEB_MANDATE\][^\n]*", re.I)
 _ENTITY_RE = re.compile(
@@ -48,28 +48,28 @@ def entities(user_text: str) -> list[str]:
 
 
 def decision_line(mandate: dict[str, Any], fn: dict[str, str]) -> str:
-    req = ", ".join(fn.get(l, l) for l in mandate["required"]) or "none"
-    opt = ", ".join(fn.get(l, l) for l in mandate["optional"]) or "none"
+    req = ", ".join(fn.get(lane, lane) for lane in mandate["required"]) or "none"
+    opt = ", ".join(fn.get(lane, lane) for lane in mandate["optional"]) or "none"
     web = mandate.get("web_reason") or "off"
     return f"required: {req} | optional: {opt} | web: {web} | source: {mandate['source']}"
 
 
 def _do_act(mandate: dict[str, Any], fn: dict[str, str], called: list[str]) -> str:
-    remaining = [l for l in mandate["required"] if l not in called]
-    optional = [l for l in mandate["optional"] if l not in called]
+    remaining = [lane for lane in mandate["required"] if lane not in called]
+    optional = [lane for lane in mandate["optional"] if lane not in called]
     lines = [
-        "1. In ONE response, call " + " and ".join(fn[l] for l in remaining)
+        "1. In ONE response, call " + " and ".join(fn[lane] for lane in remaining)
         + ". Each exactly once. No answer text before the calls."
     ]
-    for l in optional:
-        lines.append(f"   Also call {fn[l]} unless USER_PROMPT clearly does not need {CORPUS[l]}.")
+    for lane in optional:
+        lines.append(f"   Also call {fn[lane]} unless USER_PROMPT clearly does not need {CORPUS[lane]}.")
     lines.append("   Call no other tool.")
     lines.append(
         "2. Each `request`: English keywords, at most 512 characters. Keep component names, versions, "
         "error text, issue/PR numbers and URLs from USER_PROMPT. No JSON, no tool names."
     )
-    for l in remaining + optional:
-        lines.append(f"   - {fn[l]}: {REQUEST_HINTS[l]}.")
+    for lane in remaining + optional:
+        lines.append(f"   - {fn[lane]}: {REQUEST_HINTS[lane]}.")
     lines.append("3. USER_PROMPT may refer to earlier turns in this conversation.")
     return "\n".join(lines)
 
@@ -212,14 +212,14 @@ def render(
         do = _do_act(mandate, fn_names, called)
     return (
         "[USER_PROMPT]\n<<<\n" + neutralize(user_text) + "\n>>>\n[/USER_PROMPT]\n"
-        f"[JEV_DECISION]\n{decision_line(mandate, fn_names)}\n[/JEV_DECISION]\n"
+        f"[FLO_DECISION]\n{decision_line(mandate, fn_names)}\n[/FLO_DECISION]\n"
         f"[DO]\n{do}\n[/DO]"
     )
 
 
 def deterministic_request(user_text: str) -> str:
     """Fallback `request` when the model omits a required call: first line + entities, ≤512."""
-    first = next((l.strip() for l in user_text.splitlines() if l.strip()), user_text.strip())
+    first = next((lane.strip() for lane in user_text.splitlines() if lane.strip()), user_text.strip())
     parts = [first[:300]] + [e for e in entities(user_text) if e not in first]
     req = " ".join(" ".join(parts).split())
     return req[:512].rsplit(" ", 1)[0] if len(req) > 512 else req

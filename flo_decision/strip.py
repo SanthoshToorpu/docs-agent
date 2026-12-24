@@ -19,6 +19,7 @@ _URL = re.compile(r"\s*[(<\[]?(?:https?://|www\.)[^\s)>\]]+[)>\]]?")
 _INLINE_SRC = re.compile(r"\s*[(\[](?:source|sources|ref|see|via)\s*:[^)\]\n]*[)\]]", re.I)
 _TOOL = re.compile(r"`?\b(?:docs_agent__NS__)?flo_(?:docs|issues|code|web)_worker\b`?")
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_INLINE_ONLY_URL = re.compile(r"`(?:https?://|www\.)[^`]+`")
 _LEAD = re.compile(
     r"\b(?:based on|according to|from|per) (?:the )?(?:scout|tool|search|retrieved)?\s*(?:results|packets|findings|evidence)"
     r"(?: provided)?\s*[,:]?\s*",
@@ -43,6 +44,7 @@ def _clean_text(seg: str) -> str:
 
 def clean_line(line: str) -> str:
     line = _CORPUS_TAG.sub("", line)
+    line = _INLINE_ONLY_URL.sub("", line)
     parts = line.split("`")
     for i in range(0, len(parts), 2):
         parts[i] = _clean_text(parts[i])

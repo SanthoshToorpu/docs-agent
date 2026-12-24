@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Flo mandate proxy: JEV decides scout lanes; Gemma (think-on) fills params and answers.
+"""Flo mandate proxy: optional CPU model selects scouts; Gemma (think-on) fills params and answers.
 
-Sits on the `flo-llm-orch-jev` ModelConfig baseUrl in front of the Gemma endpoint. kagent/ADK
+Sits on the `flo-research-model` ModelConfig baseUrl in front of the Gemma endpoint. kagent/ADK
 replays the whole session on every model call and always streams, so the mandate is re-applied
 on every call of a turn from a cache keyed by the turn prefix. Stdlib only.
 """
@@ -24,17 +24,17 @@ from typing import Any
 
 sys.path.insert(0, os.environ.get("FLO_DECISION_PATH", "/app"))
 
-from flo_decision.client import DecisionsClient  # noqa: E402
+from flo_decision.client import DecisionsClient, flag
+from flo_decision.permissions import LANE_FN_RE, permitted_tools  # noqa: E402
 from flo_decision.compose import build_mandate, parse_answers  # noqa: E402
 from flo_decision.hints import lane_hints  # noqa: E402
 from flo_decision.strip import SourceStripper, strip_sources  # noqa: E402
-from flo_decision.questions import LANES, build_questions  # noqa: E402
+from flo_decision.questions import LANES  # noqa: E402
 from flo_decision.turn import deterministic_request, entities, render, split_web_chip, synth_pins  # noqa: E402
 
 UPSTREAM = os.environ.get("UPSTREAM", "http://llm-stable.ml-infra.svc.cluster.local").rstrip("/")
 PORT = int(os.environ.get("PORT", "8080"))
-MODE = os.environ.get("MANDATE_MODE", "enforce")  # enforce | shadow | off
-LEGACY_PROMPT_FILE = os.environ.get("LEGACY_PROMPT_FILE", "/app/legacy-orch-system-message.txt")
+ENABLE_DECISIONS = flag("ENABLE_DECISIONS")
 OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 MAX_ACT_ROUNDS = int(os.environ.get("MAX_ACT_ROUNDS", "3"))
 ACT_TOOL_CHOICE = os.environ.get("ACT_TOOL_CHOICE", "auto")
@@ -43,18 +43,20 @@ SYNTH_TOOLS = os.environ.get("SYNTH_TOOLS", "strip")
 REQUEST_MAX = 512
 CACHE_MAX = 512
 
-LANE_FN_RE = re.compile(r"flo_(docs|issues|code|web)_worker$")
-FORBIDDEN_IN_REQUEST = re.compile(r"\[/?(USER_PROMPT|JEV_DECISION|DO|MANDATED_TOOLS)\]|__NS__", re.I)
+FORBIDDEN_IN_REQUEST = re.compile(r"\[/?(USER_PROMPT|FLO_DECISION|DO|MANDATED_TOOLS)\]|__NS__", re.I)
 CHITCHAT_RE = re.compile(r"^\s*(hi+|hello|hey|thanks|thank you|thx|bye|ok|okay|cool)\b[\s!.?]*$", re.I)
 
-QUESTIONS = build_questions(include_tool=False)
-_cache: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_cache: "OrderedDict[str, tuple[float, dict[str, Any]]]" = OrderedDict()
 _cache_lock = threading.Lock()
-_jev: DecisionsClient | None = None
+_router: DecisionsClient | None = None
 
 
 def log(event: str, **fields: Any) -> None:
     print(json.dumps({"ts": round(time.time(), 3), "event": event, **fields}), flush=True)
+
+
+def ns_ms(start: int, end: int) -> float:
+    return round((end - start) / 1e6, 1)
 
 
 # --------------------------------------------------------------------------- tracing (OTLP JSON)
@@ -184,6 +186,36 @@ def act_rounds(messages: list[dict[str, Any]], start: int) -> int:
 ESCALATE_WEB = os.environ.get("ESCALATE_WEB", "1") == "1"
 
 
+def _json_object(s: str) -> Any | None:
+    """First JSON object in s, even with fences or trailing junk."""
+    s = re.sub(r"^```(?:json)?\s*", "", s.strip(), flags=re.I)
+    start = s.find("{")
+    if start < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for i, ch in enumerate(s[start:], start):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(s[start : i + 1])
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
 def find_packet(v: Any, depth: int = 0) -> dict[str, Any] | None:
     """Scout packet ({findings, confidence, ...}) inside a kagent Agent-as-tool result."""
     if depth > 4:
@@ -191,13 +223,8 @@ def find_packet(v: Any, depth: int = 0) -> dict[str, Any] | None:
     if isinstance(v, list):
         v = text_of(v)
     if isinstance(v, str):
-        s = v.strip()
-        if not s.startswith("{"):
-            return None
-        try:
-            return find_packet(json.loads(s), depth + 1)
-        except json.JSONDecodeError:
-            return None
+        obj = _json_object(v)
+        return find_packet(obj, depth + 1) if obj is not None else None
     if isinstance(v, dict):
         if "findings" in v and "confidence" in v:
             return v
@@ -221,8 +248,12 @@ def lane_packets(messages: list[dict[str, Any]], start: int) -> dict[str, dict[s
     for msg in messages[start + 1 :]:
         if msg.get("role") == "tool" and msg.get("tool_call_id") in ids:
             pk = find_packet(msg.get("content"))
-            if pk is not None:
-                out[ids[msg["tool_call_id"]]] = pk
+            lane = ids[msg["tool_call_id"]]
+            if (not pk or pk.get("corpus", lane) != lane or not isinstance(pk.get("findings"), list)
+                    or pk.get("confidence") not in ("low", "med", "medium", "high")):
+                pk = {"corpus": lane, "findings": [], "confidence": "low",
+                      "citations": [], "gaps": ["unavailable or malformed scout response"]}
+            out[lane] = pk
     return out
 
 
@@ -269,41 +300,41 @@ def decide(user_text: str, chip: bool, prev_q: str | None, prev_lanes: list[str]
     if prev_lanes:
         state["previous_lanes"] = prev_lanes
     t0 = time.time_ns()
-    if _jev is None:
+    if _router is None:
         res_ok, ms, status, body, err = False, 0.0, None, None, "no_client"
     else:
-        r = _jev.decide(state, QUESTIONS)
+        r = _router.decide(state)
         res_ok, ms, status, body, err = r.ok, r.latency_ms, r.status, r.body, r.error
     t1 = time.time_ns()
     hints = lane_hints(user_text, web_chip=chip)
     if res_ok and body:
         parsed = parse_answers(body)
-        mandate = build_mandate(parsed, hints, source=_jev.model if _jev else "jev")
+        mandate = build_mandate(parsed, hints, source=_router.model if _router else "router")
     else:
         mandate = {"required": [], "optional": [], "primary": "none", "web_reason": None,
                    "signals": {}, "source": "fallback", "error": err}
         parsed = None
     TRACER.export([
         make_span(
-            trace[0], trace[1], "flo.jev.decide", t0, t1,
+            trace[0], trace[1], "flo.router.decide", t0, t1,
             {
-                "langfuse.observation.input": state,
-                "langfuse.observation.output": mandate,
-                "flo.jev.latency_ms": round(ms, 1),
-                "flo.jev.status": status if status is not None else -1,
-                "flo.jev.model": _jev.model if _jev else None,
-                "flo.jev.category": (parsed or {}).get("pred_category"),
-                "flo.jev.composed": (parsed or {}).get("pred_cats_noul"),
+                "flo.router.follow_up": bool(prev_q),
+                "flo.router.error": err,
+                "flo.router.latency_ms": round(ms, 1),
+                "flo.router.status": status if status is not None else -1,
+                "flo.router.model": _router.model if _router else None,
+                "flo.router.category": (parsed or {}).get("pred_category"),
+                "flo.router.composed": (parsed or {}).get("pred_cats_noul"),
                 "flo.mandate.required": mandate["required"],
                 "flo.mandate.optional": mandate["optional"],
                 "flo.mandate.source": mandate["source"],
-                "flo.mandate.hints": hints,
-                "flo.jev.signals": (parsed or {}).get("noul_raw"),
+
+                "flo.router.signals": (parsed or {}).get("noul_raw"),
             },
             error=not res_ok,
         )
     ])
-    log("jev_decide", ok=res_ok, latency_ms=round(ms, 1), status=status, error=err,
+    log("router_decide", ok=res_ok, latency_ms=round(ms, 1), status=status, error=err,
         required=mandate["required"], optional=mandate["optional"], source=mandate["source"])
     return mandate
 
@@ -312,15 +343,15 @@ def get_mandate(key: str, user_text: str, chip: bool, prev_q: str | None, prev_l
                 called: list[str], trace: tuple[str, str | None]) -> dict[str, Any]:
     with _cache_lock:
         m = _cache.get(key)
-        if m is not None:
+        if called and m is not None and time.monotonic() < m[0]:
             _cache.move_to_end(key)
-            return m
+            return m[1]
     m = decide(user_text, chip, prev_q, prev_lanes, trace)
     if called and m["source"] != "fallback":
         # Cache miss mid-turn (restart / other replica): never re-call or drop lanes already run.
         m = dict(m, required=list(dict.fromkeys(called + m["required"])))
     with _cache_lock:
-        _cache[key] = m
+        _cache[key] = (time.monotonic() + 300, m)
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
     return m
@@ -417,11 +448,11 @@ def validate_calls(
         if lane is None:
             m = LANE_FN_RE.search(c["name"])
             lane_alias = m.group(1) if m else None
-            if lane_alias in allowed:
+            if lane_alias in allowed and c["name"] == f"flo_{lane_alias}_worker":
                 lane = lane_alias
                 c = dict(c, name=allowed[lane])
             else:
-                problems.append({"call": c["name"], "issue": "not_allowed"})
+                problems.append({"issue": "not_allowed"})
                 continue
         if lane in seen:
             problems.append({"call": c["name"], "issue": "duplicate"})
@@ -450,7 +481,7 @@ def validate_calls(
             missing = [e for e in user_entities if e.lower() not in req.lower()]
             if missing:
                 suffix = " ".join(missing)[: REQUEST_MAX // 2]
-                problems.append({"call": c["name"], "issue": "entities_appended", "entities": missing})
+                problems.append({"call": c["name"], "issue": "entities_appended"})
         budget = REQUEST_MAX - (len(suffix) + 1 if suffix else 0)
         if len(req) > budget:
             req = req[:budget].rsplit(" ", 1)[0]
@@ -469,10 +500,117 @@ def validate_calls(
 # --------------------------------------------------------------------------- response writers
 
 
+def _sse_emit(handler: "Handler", chunk: dict[str, Any]) -> None:
+    handler.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+    handler.wfile.flush()
+
+
+def _sse_base(meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": meta.get("id") or f"chatcmpl-{secrets.token_hex(8)}",
+        "object": "chat.completion.chunk",
+        "created": meta.get("created") or int(time.time()),
+        "model": meta.get("model") or "flo-llm",
+    }
+
+
+def stream_act(
+    handler: "Handler",
+    resp: Any,
+    *,
+    allowed: dict[str, str],
+    called: list[str],
+    user_text: str,
+    remaining: list[str],
+    fn: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Live-forward Gemma reasoning/content; buffer tool_calls; validate/fill only after [DONE]."""
+    meta: dict[str, Any] = {}
+    handler.start_sse()
+    base = _sse_base(meta)
+    _sse_emit(handler, dict(base, choices=[{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]))
+
+    content, reasoning = "", ""
+    calls: dict[int, dict[str, Any]] = {}
+    usage = None
+    t_first_thought: int | None = None
+    t_done = time.time_ns()
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        meta = {k: chunk[k] for k in ("id", "created", "model") if k in chunk} or meta
+        base.update(meta)
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for ch in chunk.get("choices") or []:
+            delta = ch.get("delta") or {}
+            # Accumulate content for telemetry only — act rounds must end in tool_calls
+            # (proxy fill may replace a text-only reply); do not forward content live.
+            content += delta.get("content") or ""
+            piece_r = delta.get("reasoning_content") or delta.get("reasoning") or ""
+            if piece_r:
+                reasoning += piece_r
+                if t_first_thought is None:
+                    t_first_thought = time.time_ns()
+                _sse_emit(handler, dict(base, choices=[{
+                    "index": 0, "delta": {"reasoning_content": piece_r}, "finish_reason": None,
+                }]))
+            for tc in delta.get("tool_calls") or []:
+                slot = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "arguments": ""})
+                slot["id"] = tc.get("id") or slot["id"]
+                fn_delta = tc.get("function") or {}
+                slot["name"] += fn_delta.get("name") or ""
+                slot["arguments"] += fn_delta.get("arguments") or ""
+    t_done = time.time_ns()
+
+    kept, problems = validate_calls(
+        [calls[i] for i in sorted(calls)], allowed, called, user_text
+    )
+    got = {k["lane"] for k in kept}
+    filled: list[str] = []
+    for lane in remaining:
+        if lane not in got and lane in fn:
+            req = deterministic_request(user_text)
+            kept.append({
+                "id": f"call_flo_{secrets.token_hex(6)}", "name": fn[lane], "lane": lane,
+                "arguments": json.dumps({"request": req}),
+            })
+            filled.append(lane)
+    t_val = time.time_ns()
+    out_base = _sse_base(meta or base)
+    _sse_emit(handler, dict(out_base, choices=[{"index": 0, "delta": {"tool_calls": [
+        {"index": i, "id": k["id"], "type": "function",
+         "function": {"name": k["name"], "arguments": k["arguments"]}}
+        for i, k in enumerate(kept)
+    ]}, "finish_reason": None}]))
+    _sse_emit(handler, dict(out_base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]))
+    if usage:
+        _sse_emit(handler, dict(out_base, choices=[], usage=usage))
+    handler.wfile.write(b"data: [DONE]\n\n")
+    handler.wfile.flush()
+    return kept, problems, {
+        "filled": filled,
+        "usage": usage,
+        "reasoning": reasoning,
+        "content": content,
+        "t_first_thought": t_first_thought,
+        "t_done": t_done,
+        "t_val": t_val,
+        "meta": meta,
+    }
+
+
 def sse_tool_calls(handler: "Handler", meta: dict[str, Any], collected: dict[str, Any], kept: list[dict[str, Any]]) -> None:
-    """Re-emit a buffered act round: reasoning chunks, one tool_calls delta, finish, usage, DONE."""
-    base = {"id": meta.get("id") or f"chatcmpl-{secrets.token_hex(8)}", "object": "chat.completion.chunk",
-            "created": meta.get("created") or int(time.time()), "model": meta.get("model") or "flo-llm"}
+    """Re-emit a buffered act round (non-stream / fallback): reasoning, tool_calls, finish, usage, DONE."""
+    base = _sse_base(meta)
     out = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}])]
     if collected["reasoning"]:
         out.append(dict(base, choices=[{"index": 0, "delta": {"reasoning_content": collected["reasoning"]},
@@ -486,7 +624,7 @@ def sse_tool_calls(handler: "Handler", meta: dict[str, Any], collected: dict[str
         out.append(dict(base, choices=[], usage=collected["usage"]))
     handler.start_sse()
     for c in out:
-        handler.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+        _sse_emit(handler, c)
     handler.wfile.write(b"data: [DONE]\n\n")
     handler.wfile.flush()
 
@@ -514,6 +652,7 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def start_sse(self) -> None:
+        self._streaming = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -533,26 +672,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.rstrip("/") in ("/healthz", "/readyz"):
-            self.send_json(200, {"ok": True, "mode": MODE, "jev": _jev is not None})
+            self.send_json(200, {"ok": True, "decisions_enabled": ENABLE_DECISIONS, "configured": _router is not None})
             return
-        self.passthrough_raw("GET", None)
+        self.send_json(404, {"error": "unsupported route"})
 
     def do_POST(self) -> None:  # noqa: N802
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
-        if not self.path.endswith("/chat/completions"):
-            self.passthrough_raw("POST", raw)
-            return
+        if self.path not in ("/v1/chat/completions", "/chat/completions"):
+            return self.send_json(404, {"error": "unsupported route"})
         try:
-            body = json.loads(raw)
-        except json.JSONDecodeError:
-            self.passthrough_raw("POST", raw)
-            return
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 4 * 1024 * 1024:
+                return self.send_json(413, {"error": "invalid request size"})
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict) or not isinstance(body.get("messages"), list) or not all(
+                isinstance(m, dict) for m in body["messages"]
+            ) or not isinstance(body.get("tools") or [], list) or body.get("n", 1) != 1:
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self.send_json(400, {"error": "invalid chat request"})
         try:
             self.handle_chat(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:  # noqa: BLE001
-            log("proxy_error", error=type(exc).__name__, detail=str(exc)[:200])
+            log("proxy_error", error=type(exc).__name__)
+            if getattr(self, "_streaming", False):
+                self.close_connection = True
+                return
             try:
                 self.send_json(502, {"error": {"message": f"flo-mandate-proxy: {type(exc).__name__}"}})
             except Exception:  # noqa: BLE001
@@ -566,17 +712,6 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get(h):
                 out[h] = self.headers[h]
         return out
-
-    def passthrough_raw(self, method: str, raw: bytes | None) -> None:
-        req = urllib.request.Request(UPSTREAM + self.path, data=raw, method=method,
-                                     headers={"Content-Type": self.headers.get("Content-Type", "application/json"),
-                                              **self.fwd_headers()})
-        try:
-            resp = urllib.request.urlopen(req, timeout=300)
-            status = resp.status
-        except urllib.error.HTTPError as e:
-            resp, status = e, e.code
-        self.stream_back(resp, status)
 
     def stream_back(self, resp: Any, status: int) -> None:
         self.send_response(status)
@@ -592,29 +727,33 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(chunk)
             self.wfile.flush()
 
-    def forward_body(self, body: dict[str, Any]) -> None:
-        try:
-            resp = upstream_call(self.path, body, self.fwd_headers())
-            status = resp.status
-        except urllib.error.HTTPError as e:
-            resp, status = e, e.code
-        self.stream_back(resp, status)
-
-    def forward_answer(self, body: dict[str, Any]) -> None:
+    def forward_answer(self, body, allowed=None, called=None, user_text=""):
         """Forward a text-producing round with source/citation markup removed from content."""
         try:
             resp = upstream_call(self.path, body, self.fwd_headers())
         except urllib.error.HTTPError as e:
             self.stream_back(e, e.code)
             return
+        allowed = allowed or {}
+        called = called or []
         if "text/event-stream" not in (resp.headers.get("Content-Type") or ""):
-            data = json.loads(resp.read())
+            result = collect_json(resp)
+            data = result["raw"]
+            kept, _ = validate_calls(result["calls"], allowed, called, user_text)
+            if kept:
+                return json_tool_calls(self, data, result, kept)
             for ch in data.get("choices") or []:
                 msg = ch.get("message") or {}
+                msg.pop("function_call", None)
+                msg.pop("tool_calls", None)
+                if ch.get("finish_reason") in ("tool_calls", "function_call"):
+                    ch["finish_reason"] = "stop"
+                    msg["content"] = "I could not use a permitted source for this request."
                 if isinstance(msg.get("content"), str):
                     msg["content"] = strip_sources(msg["content"])
             self.send_json(resp.status, data)
             return
+        pending = {}
         stripper = SourceStripper()
         meta: dict[str, Any] = {}
         self.start_sse()
@@ -643,10 +782,29 @@ class Handler(BaseHTTPRequestHandler):
             meta = {k: chunk[k] for k in ("id", "created", "model") if k in chunk} or meta
             for ch in chunk.get("choices") or []:
                 delta = ch.get("delta") or {}
+                ch["delta"] = delta
+                delta.pop("function_call", None)
+                for tc in delta.pop("tool_calls", None) or []:
+                    slot = pending.setdefault(tc.get("index", 0), {"id": None, "name": "", "arguments": ""})
+                    slot["id"] = tc.get("id") or slot["id"]
+                    for key in ("name", "arguments"):
+                        slot[key] += (tc.get("function") or {}).get(key) or ""
                 if isinstance(delta.get("content"), str) and delta["content"]:
                     delta["content"] = stripper.feed(delta["content"])
                 if ch.get("finish_reason"):
                     emit_tail()
+                    if pending or ch["finish_reason"] in ("tool_calls", "function_call"):
+                        kept, _ = validate_calls(list(pending.values()), allowed, called, user_text)
+                        pending.clear()
+                        if kept:
+                            delta["tool_calls"] = [
+                                {"index": i, "id": k["id"], "type": "function",
+                                 "function": {"name": k["name"], "arguments": k["arguments"]}}
+                                for i, k in enumerate(kept)]
+                            ch["finish_reason"] = "tool_calls"
+                        else:
+                            ch["finish_reason"] = "stop"
+                            delta["content"] = "I could not use a permitted source for this request."
             emit(chunk)
         emit_tail()
         self.wfile.write(b"data: [DONE]\n\n")
@@ -658,20 +816,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_chat(self, body: dict[str, Any]) -> None:
         messages = body.get("messages") or []
-        tools = body.get("tools") or []
-        fn = lane_fn_map(tools)
         uidx = last_user_index(messages)
-        if MODE == "off" or not fn or uidx < 0:
-            self.forward_body(body)
-            return
-
+        if uidx < 0:
+            return self.send_json(400, {"error": "missing user message"})
+        for key in ("functions", "function_call", "tools_choice", "tool_choice"):
+            body.pop(key, None)
         trace = Tracer.parent(self.headers.get("traceparent"))
         t_start = time.time_ns()
         raw_user = text_of(messages[uidx].get("content"))
         user_text, chip = split_web_chip(raw_user)
         called = called_lanes(messages, uidx)
         prev_q, prev_lanes = previous_turn(messages, uidx)
+        tools = permitted_tools(body.get("tools") or [], chip)
+        fn = lane_fn_map(tools)
+        body["tools"] = tools
         key = turn_key(messages, uidx)
+        if not ENABLE_DECISIONS or not fn:
+            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
 
         if CHITCHAT_RE.match(user_text) and not chip:
             mandate = {"required": [], "optional": [], "primary": "none", "web_reason": None,
@@ -679,12 +840,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             mandate = get_mandate(key, user_text, chip, prev_q, prev_lanes, called, trace)
 
-        if MODE == "shadow" or mandate["source"] == "fallback":
-            self.legacy(body, messages, mandate, trace, t_start, key)
-            return
+        if mandate["source"] == "fallback":
+            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
 
+        mandate = dict(mandate, required=[x for x in mandate["required"] if x in fn],
+                       optional=[x for x in mandate["optional"] if x in fn])
+        if not mandate["required"] and mandate["primary"] != "none":
+            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
         rounds = act_rounds(messages, uidx)
-        remaining = [l for l in mandate["required"] if l not in called and l in fn]
+        remaining = [lane for lane in mandate["required"] if lane not in called and lane in fn]
         if not mandate["required"]:
             phase = "none" if not called else "synth"
         elif remaining and rounds < MAX_ACT_ROUNDS:
@@ -702,7 +866,7 @@ class Handler(BaseHTTPRequestHandler):
         out = dict(body, messages=new_messages)
 
         span_attrs = {
-            "langfuse.observation.input": {"user_query": user_text, "phase": phase, "called": called},
+            "langfuse.observation.input": {"phase": phase, "called": called},
             "flo.mandate.phase": phase, "flo.mandate.turn_key": key,
             "flo.mandate.required": mandate["required"], "flo.mandate.optional": mandate["optional"],
             "flo.mandate.called": called, "flo.mandate.web_chip": chip, "flo.mandate.source": mandate["source"],
@@ -712,88 +876,108 @@ class Handler(BaseHTTPRequestHandler):
         if phase in ("none", "synth"):
             no_tools(out)
             TRACER.export([make_span(trace[0], trace[1], f"flo.mandate.{phase}", t_start, time.time_ns(), span_attrs)])
-            log("mandate_phase", phase=phase, key=key, called=called, required=mandate["required"])
+            t_fwd = time.time_ns()
             self.forward_answer(out)
+            log("mandate_phase", phase=phase, key=key, called=called, required=mandate["required"],
+                pre_ms=ns_ms(t_start, t_fwd), synth_ms=ns_ms(t_fwd, time.time_ns()))
             return
 
-        allowed_lanes = remaining + [l for l in mandate["optional"] if l not in called and l in fn]
-        allowed = {l: fn[l] for l in allowed_lanes}
+        allowed_lanes = remaining + [lane for lane in mandate["optional"] if lane not in called and lane in fn]
+        allowed = {lane: fn[lane] for lane in allowed_lanes}
         out["tools"] = [t for t in tools if (t.get("function") or {}).get("name") in allowed.values()]
         out["tool_choice"] = ACT_TOOL_CHOICE
         want_stream = bool(body.get("stream"))
 
+        t_pre = time.time_ns()
         resp = upstream_call(self.path, out, self.fwd_headers())
-        collected = collect_stream(resp) if want_stream else collect_json(resp)
-        meta: dict[str, Any] = {}
-        if collected.get("chunks"):
-            first = collected["chunks"][0]
-            meta = {"id": first.get("id"), "created": first.get("created"), "model": first.get("model")}
-        elif collected.get("raw"):
-            meta = {k: collected["raw"].get(k) for k in ("id", "created", "model")}
-        kept, problems = validate_calls(collected["calls"], allowed, called, user_text)
+        t_ttfb = time.time_ns()
 
-        # A required lane the model skipped is filled by the proxy (no extra think-on round,
-        # no escape hatch to the legacy all-tools path).
-        got = {k["lane"] for k in kept}
-        filled = []
-        for lane in remaining:
-            if lane not in got:
-                req = deterministic_request(user_text)
-                kept.append({"id": f"call_flo_{secrets.token_hex(6)}", "name": fn[lane], "lane": lane,
-                             "arguments": json.dumps({"request": req})})
-                filled.append(lane)
+        if want_stream:
+            # No collect_stream drain: reasoning/content go live; validate/fill after [DONE].
+            kept, problems, extra = stream_act(
+                self, resp, allowed=allowed, called=called, user_text=user_text,
+                remaining=remaining, fn=fn,
+            )
+            filled = extra["filled"]
+            collected = {
+                "content": extra.get("content") or "",
+                "reasoning": extra.get("reasoning") or "",
+                "calls": [],
+                "usage": extra.get("usage"),
+            }
+            t_first = extra.get("t_first_thought")
+            t_done = extra.get("t_done") or time.time_ns()
+            t_val = extra.get("t_val") or time.time_ns()
+            first_thought_ms = ns_ms(t_ttfb, t_first) if t_first else None
+            drain_ms = 0.0
+            gemma_ms = ns_ms(t_pre, t_done)
+            validate_ms = ns_ms(t_done, t_val)
+        else:
+            collected = collect_json(resp)
+            t_drain = time.time_ns()
+            meta: dict[str, Any] = {}
+            if collected.get("raw"):
+                meta = {k: collected["raw"].get(k) for k in ("id", "created", "model")}
+            kept, problems = validate_calls(collected["calls"], allowed, called, user_text)
+            got = {k["lane"] for k in kept}
+            filled = []
+            for lane in remaining:
+                if lane not in got:
+                    req = deterministic_request(user_text)
+                    kept.append({"id": f"call_flo_{secrets.token_hex(6)}", "name": fn[lane], "lane": lane,
+                                 "arguments": json.dumps({"request": req})})
+                    filled.append(lane)
+            t_val = time.time_ns()
+            json_tool_calls(self, meta, collected, kept)
+            first_thought_ms = None
+            drain_ms = ns_ms(t_ttfb, t_drain)
+            gemma_ms = ns_ms(t_pre, t_drain)
+            validate_ms = ns_ms(t_drain, t_val)
 
         model_lanes = [k["lane"] for k in kept if k["lane"] not in filled]
-        optional_taken = [l for l in model_lanes if l in mandate["optional"]]
+        optional_taken = [lane for lane in model_lanes if lane in mandate["optional"]]
         span_attrs.update({
-            "langfuse.observation.output": {"calls": [{"tool": k["name"], "args": json.loads(k["arguments"])} for k in kept],
+            "langfuse.observation.output": {"calls": [{"tool": k["name"]} for k in kept],
                                             "problems": problems, "proxy_filled": filled},
             "flo.mandate.problems": problems,
             "flo.mandate.proxy_filled": filled,
             "flo.mandate.model_lanes": model_lanes,
             "flo.mandate.optional_taken": optional_taken,
             "flo.mandate.text_before_calls": bool((collected.get("content") or "").strip()),
+            "flo.mandate.pre_ms": ns_ms(t_start, t_pre),
+            "flo.mandate.ttfb_ms": ns_ms(t_pre, t_ttfb),
+            "flo.mandate.drain_ms": drain_ms,
+            "flo.mandate.validate_ms": validate_ms,
+            "flo.mandate.first_thought_ms": first_thought_ms,
         })
         TRACER.export([make_span(trace[0], trace[1], "flo.mandate.act", t_start, time.time_ns(), span_attrs,
                                  error=bool(filled))])
+        t_emit = time.time_ns()
         log("mandate_act", key=key, kept=[k["lane"] for k in kept], filled=filled,
-            optional_taken=optional_taken, problems=problems, escalated=escalated)
-        if want_stream:
-            sse_tool_calls(self, meta, collected, kept)
-        else:
-            json_tool_calls(self, meta, collected, kept)
+            optional_taken=optional_taken, problems=problems, escalated=escalated,
+            pre_ms=ns_ms(t_start, t_pre), ttfb_ms=ns_ms(t_pre, t_ttfb),
+            drain_ms=drain_ms, gemma_ms=gemma_ms, first_thought_ms=first_thought_ms,
+            validate_ms=validate_ms, emit_ms=ns_ms(t_val, t_emit),
+            act_ms=ns_ms(t_start, t_emit))
 
-    def legacy(self, body: dict[str, Any], messages: list[dict[str, Any]], mandate: dict[str, Any],
-               trace: tuple[str, str | None], t_start: int, key: str) -> None:
-        """Today's flo-orch-poc behaviour: all tools, legacy routing prompt, original user text."""
-        try:
-            legacy_prompt = open(LEGACY_PROMPT_FILE, encoding="utf-8").read()
-        except OSError:
-            legacy_prompt = None
-        out = dict(body)
-        if legacy_prompt:
-            msgs = [m for m in messages if m.get("role") != "system"]
-            out["messages"] = [{"role": "system", "content": legacy_prompt}] + msgs
-        TRACER.export([make_span(trace[0], trace[1], "flo.mandate.legacy", t_start, time.time_ns(), {
-            "flo.mandate.source": mandate["source"], "flo.mandate.turn_key": key,
-            "flo.mandate.mode": MODE, "flo.mandate.shadow_required": mandate.get("required"),
-        })])
-        log("mandate_legacy", source=mandate["source"], mode=MODE, key=key, shadow_required=mandate.get("required"))
-        self.forward_answer(out)
+    def llm_select(self, body, fn, called, user_text, rounds):
+        """Keep the system prompt. Restrict both offered and returned tools."""
+        allowed = {lane: name for lane, name in fn.items() if lane not in called and rounds < MAX_ACT_ROUNDS}
+        if allowed:
+            body["tools"] = [t for t in body["tools"] if t["function"]["name"] in allowed.values()]
+            body["tool_choice"] = "auto"
+        else:
+            body.pop("tools", None)
+            no_tools(body)
+        return self.forward_answer(body, allowed, called, user_text)
 
 
 def main() -> None:
-    global _jev
-    try:
-        _jev = DecisionsClient.from_env()
-        w = _jev.warm()
-        log("jev_warm", ok=w.ok, latency_ms=round(w.latency_ms, 1), status=w.status, model=_jev.model)
-    except ValueError as exc:
-        log("jev_disabled", error=str(exc))
-        _jev = None
+    global _router
+    _router = DecisionsClient.from_env() if ENABLE_DECISIONS else None
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
-    log("start", port=PORT, upstream=UPSTREAM, mode=MODE, lanes=list(LANES))
+    log("start", port=PORT, upstream=UPSTREAM, decisions_enabled=ENABLE_DECISIONS, lanes=list(LANES))
     server.serve_forever()
 
 

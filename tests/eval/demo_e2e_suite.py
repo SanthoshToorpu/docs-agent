@@ -1,4 +1,4 @@
-"""Demo E2E suite over the live Research/JEV path (Hugo CORS proxy :18090 -> kagent -> flo-orch-jev).
+"""Demo E2E suite over the live Research/Decision path (Hugo CORS proxy :18090 -> kagent -> flo-research).
 
 Per query: scouts run and finish, answer text is clean (no Sources/URLs/scout names), scout packets
 carry citations (sites) and token usage, official sources come first, third-party is labelled,
@@ -17,36 +17,85 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-BASE = "http://127.0.0.1:18090/a2a/docs-agent/flo-orch-jev/"
+BASE = "http://127.0.0.1:18090/a2a/docs-agent/flo-research/"
 SUBSESSION = "http://127.0.0.1:18090/kagent/sessions/"
 CHIP = "\n\n[WEB_MANDATE] Use flo-web-worker first on allowlisted live web, then answer."
 OFFICIAL = re.compile(r"(^|\.)kubeflow\.org$|(^|\.)kserve\.org$")
 OFFICIAL_GH = ("kubeflow", "kserve")
 
 CASES = [
-    {"id": "helm-install", "q": "How do I install Kubeflow with Helm?",
-     "expect": [r"kubeflow/manifests|manifests"], "forbid": [r"typhoonzero(?![^.\n]*third)"]},
-    {"id": "notebook-pvc", "q": "Find Notebook PVC size / storageClass defaults in the repo YAML",
-     "expect": [r"5Gi"], "forbid": [r"my-pvc", r"ReadWriteMany", r"\b5\s?GB\b"]},
-    {"id": "katib-webhook", "q": "Is Katib admission webhook denial a known GitHub issue after upgrade?",
-     "expect": [r"#\d{3,}"], "forbid": [r"[Nn]o (matching )?GitHub issues? (was|were) found"]},
-    {"id": "artifact-hub", "q": "Search the web for the Kubeflow Helm chart on Artifact Hub", "chip": True,
-     "expect": [r"kubeflow/manifests", r"[Tt]hird[- ]party|[Uu]nverified"], "forbid": [r"official[^.\n]*typhoonzero"]},
-    {"id": "kfp-manifests", "q": "How do I deploy Kubeflow Pipelines standalone with the kustomize manifests?",
-     "expect": [r"kustomize|kubectl apply -k"], "forbid": []},
+    {
+        "id": "helm-install",
+        "q": "How do I install Kubeflow with Helm?",
+        "expect": [r"kubeflow/manifests"],
+        "forbid": [r"typhoonzero(?![^.\n]*third)"],
+    },
+    {
+        "id": "notebook-pvc",
+        "q": "Find Notebook PVC size / storageClass defaults in the repo YAML",
+        "expect": [r"5Gi"],
+        "forbid": [r"my-pvc", r"ReadWriteMany", r"\b5\s?GB\b"],
+    },
+    {
+        "id": "katib-webhook",
+        "q": "Is Katib admission webhook denial a known GitHub issue after upgrade?",
+        "expect": [r"#\d{3,}"],
+        "forbid": [r"[Nn]o (matching )?GitHub issues? (was|were) found"],
+    },
+    {
+        "id": "artifact-hub",
+        "q": "Search the web for the Kubeflow Helm chart on Artifact Hub",
+        "chip": True,
+        "expect": [r"kubeflow/manifests", r"[Tt]hird[- ]party|[Uu]nverified"],
+        "forbid": [r"official[^.\n]*typhoonzero"],
+    },
+    {
+        "id": "kfp-manifests",
+        "q": "How do I deploy Kubeflow Pipelines standalone with the kustomize manifests?",
+        "expect": [r"kustomize|kubectl apply -k"],
+        "forbid": [],
+    },
     # Stress: generalization beyond the cases above (no per-source hardcode may be needed for these).
-    {"id": "qflow-helm", "q": "Does Qflow have a Helm chart?", "chip": True,
-     "expect": [r"(?i)helm"], "forbid": [r"(?i)official[^.\n]*(solmon|alexsparrow|kromanow94)"]},
-    {"id": "kserve-chart", "q": "Search the web for the KServe Helm chart and who publishes it", "chip": True,
-     "expect": [r"(?i)kserve"], "forbid": []},
-    {"id": "pypi-kfp", "q": "Search the web: who publishes the kfp package on PyPI?", "chip": True,
-     "expect": [r"(?i)kfp"], "forbid": []},
-    {"id": "spark-chart", "q": "Search the web for the Spark Operator Helm chart", "chip": True,
-     "expect": [r"(?i)spark"], "forbid": []},
-    {"id": "kserve-issue", "q": "Is KServe InferenceService stuck in Unknown status a known GitHub issue?",
-     "expect": [r"(?i)issue|#\d+"], "forbid": [r"katib/katib|kserve/kserve/kserve"]},
-    {"id": "katib-config", "q": "What are the default Katib controller settings in katib-config in the repo YAML?",
-     "expect": [r"(?i)katib"], "forbid": []},
+    {
+        "id": "qflow-helm",
+        "q": "Does Qflow have a Helm chart?",
+        "chip": True,
+        "expect": [r"(?i)helm"],
+        "forbid": [r"(?i)official[^.\n]*(solmon|alexsparrow|kromanow94)"],
+    },
+    {
+        "id": "kserve-chart",
+        "q": "Search the web for the KServe Helm chart and who publishes it",
+        "chip": True,
+        "expect": [r"(?i)kserve"],
+        "forbid": [],
+    },
+    {
+        "id": "pypi-kfp",
+        "q": "Search the web: who publishes the kfp package on PyPI?",
+        "chip": True,
+        "expect": [r"(?i)kfp"],
+        "forbid": [],
+    },
+    {
+        "id": "spark-chart",
+        "q": "Search the web for the Spark Operator Helm chart",
+        "chip": True,
+        "expect": [r"(?i)spark"],
+        "forbid": [],
+    },
+    {
+        "id": "kserve-issue",
+        "q": "Is KServe InferenceService stuck in Unknown status a known GitHub issue?",
+        "expect": [r"(?i)issue|#\d+"],
+        "forbid": [r"katib/katib|kserve/kserve/kserve"],
+    },
+    {
+        "id": "katib-config",
+        "q": "What are the default Katib controller settings in katib-config in the repo YAML?",
+        "expect": [r"(?i)katib"],
+        "forbid": [],
+    },
 ]
 NON_OFFICIAL = {"third-party", "incubator", "unverified"}
 
@@ -99,8 +148,12 @@ def subsession_sites(sid: str) -> dict:
                     rows.append(body)
                 trace += body.get("trace") or []
     urls += [x["url"] for x in rows]
-    return {"tools": [fr.get("name") for fr in frs], "urls": list(dict.fromkeys(urls)), "web_rows": rows,
-            "trace": trace}
+    return {
+        "tools": [fr.get("name") for fr in frs],
+        "urls": list(dict.fromkeys(urls)),
+        "web_rows": rows,
+        "trace": trace,
+    }
 
 
 def provenance(url: str) -> str:
@@ -118,11 +171,7 @@ def is_thought_part(part: dict, container: dict | None = None) -> bool:
     """A2A thought parts (reasoning) are not the user-visible answer."""
     md = part.get("metadata") if isinstance(part.get("metadata"), dict) else {}
     cmd = (container or {}).get("metadata") if isinstance((container or {}).get("metadata"), dict) else {}
-    return (
-        part.get("thought") is True
-        or md.get("kagent_thought") is True
-        or cmd.get("kagent_thought") is True
-    )
+    return part.get("thought") is True or md.get("kagent_thought") is True or cmd.get("kagent_thought") is True
 
 
 def visible_answer_delta(ev: dict, acc_text: str) -> str:
@@ -162,10 +211,18 @@ def artifact_answer_delta(ev: dict) -> str:
 
 def run(case: dict) -> dict:
     q = case["q"] + (CHIP if case.get("chip") else "")
-    body = {"jsonrpc": "2.0", "id": 1, "method": "message/stream", "params": {"message": {
-        "role": "user", "parts": [{"kind": "text", "text": q}], "messageId": str(uuid.uuid4())}}}
-    req = urllib.request.Request(BASE, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "message/stream",
+        "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": q}], "messageId": str(uuid.uuid4())}},
+    }
+    req = urllib.request.Request(
+        BASE,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+    )
     t0 = time.time()
     running, done, packets, tokens, subs = set(), {}, [], 0, []
     status_final, artifact_final, state, first_step = "", "", None, None
@@ -212,19 +269,27 @@ def run(case: dict) -> dict:
     web_rows = [r for s in sites.values() for r in s["web_rows"]]
     tiers = [provenance(u) for u in site_urls]
     # Generic: text that names a non-official publisher (from the tool's own provenance) must label it.
-    owners = {str(r.get("publisher", "")).split("/")[-1].split(".")[0].lower() for r in web_rows
-              if r.get("source") in NON_OFFICIAL}
+    owners = {
+        str(r.get("publisher", "")).split("/")[-1].split(".")[0].lower()
+        for r in web_rows
+        if r.get("source") in NON_OFFICIAL
+    }
     owners = {o for o in owners if len(o) > 3 and not re.search(r"kubeflow|kserve|github|medium|artifact|pypi", o)}
     label_rx = r"third[- ]party|incubator|unverified|community|not (an )?official"
     third_party_unlabelled = [
-        f for f in findings + [ln for ln in final.splitlines() if ln.strip()]
+        f
+        for f in findings + [ln for ln in final.splitlines() if ln.strip()]
         if any(o in f.lower() for o in owners) and not re.search(label_rx, f, re.I)
     ]
     web_packets = [pk for pk in packets if pk.get("corpus") == "web"]
     contract = {
         "cites_with_source": sum(1 for c in cites if c.get("source")),
-        "cites_bad_url": sum(1 for pk in packets for c in (pk.get("citations") or [])
-                             if isinstance(c, dict) and not str(c.get("url", "")).startswith("http")),
+        "cites_bad_url": sum(
+            1
+            for pk in packets
+            for c in (pk.get("citations") or [])
+            if isinstance(c, dict) and not str(c.get("url", "")).startswith("http")
+        ),
         "packets_with_searched": sum(1 for pk in packets if pk.get("searched")),
         "web_trace": all(pk.get("trace") for pk in web_packets) if web_packets else None,
     }
@@ -260,16 +325,31 @@ def run(case: dict) -> dict:
     if contract["cites_bad_url"]:
         warnings.append(f"packet non-URL citations: {contract['cites_bad_url']}")
     return {
-        "warnings": warnings, "sites": {k: {"tools": v.get("tools"), "n_urls": len(v["urls"]),
-                                            "hosts": sorted({urlparse(u).hostname for u in v["urls"]}),
-                                            "trace": v["trace"]} for k, v in sites.items()},
-        "official_sites": tiers.count("official"), "n_sites": len(site_urls),
-        "contract": contract, "web_trace": [pk.get("trace") for pk in web_packets],
+        "warnings": warnings,
+        "sites": {
+            k: {
+                "tools": v.get("tools"),
+                "n_urls": len(v["urls"]),
+                "hosts": sorted({urlparse(u).hostname for u in v["urls"]}),
+                "trace": v["trace"],
+            }
+            for k, v in sites.items()
+        },
+        "official_sites": tiers.count("official"),
+        "n_sites": len(site_urls),
+        "contract": contract,
+        "web_trace": [pk.get("trace") for pk in web_packets],
         "packets": [json.dumps(pk, ensure_ascii=False)[:1500] for pk in packets],
-        "id": case["id"], "pass": not fails, "fails": fails, "latency_s": latency, "first_step_s": first_step,
-        "scouts": sorted(set(done.values())), "citations": len(cites),
+        "id": case["id"],
+        "pass": not fails,
+        "fails": fails,
+        "latency_s": latency,
+        "first_step_s": first_step,
+        "scouts": sorted(set(done.values())),
+        "citations": len(cites),
         "first_citation": cites[0]["url"] if cites else None,
-        "scout_tokens": tokens, "answer": final.strip(),
+        "scout_tokens": tokens,
+        "answer": final.strip(),
     }
 
 
@@ -282,8 +362,10 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=3) as ex:
         results = list(ex.map(run, cases))
     for r in results:
-        print(f"{'PASS' if r['pass'] else 'FAIL'} {r['id']:14} {r['latency_s']:5}s scouts={','.join(s.split('__')[-1] for s in r['scouts'])} "
-              f"sites={r['n_sites']} official={r['official_sites']} tokens={r['scout_tokens']}")
+        print(
+            f"{'PASS' if r['pass'] else 'FAIL'} {r['id']:14} {r['latency_s']:5}s scouts={','.join(s.split('__')[-1] for s in r['scouts'])} "
+            f"sites={r['n_sites']} official={r['official_sites']} tokens={r['scout_tokens']}"
+        )
         for f in r["fails"]:
             print("     -", f)
         for w in r["warnings"]:

@@ -1,12 +1,14 @@
 // Flo UI flags (killer plan Task 1). Override before chatbot loads if needed.
-window.FLO_UI = Object.assign(
+if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     {
+        researchEnabled: false,
+        webEnabled: false,
         researchTrail: true,
         researchTrailDefaultOpen: false,
         // Orch is selected via Research persona — not a global override.
         useOrchAgent: false,
-        // Agent behind the Research persona / web chip (JEV orch; poc has no thought parts).
-        researchAgent: 'flo-orch-jev',
+        // Agent behind the Research persona / web chip (Research orchestrator).
+        researchAgent: 'flo-research',
         // Fetch each scout's kagent sub-session for its real tool URLs / provenance / trace.
         // Base defaults to the A2A endpoint's origin + '/kagent/sessions/'; failures are silent.
         subSessions: false,
@@ -510,7 +512,9 @@ function createChatbotElements() {
         sendButton.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>';
 
         composerToolsLeft.appendChild(thinkToggle);
-        composerToolsLeft.appendChild(webToggle);
+        if (window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true) {
+            composerToolsLeft.appendChild(webToggle);
+        }
         composerToolbar.appendChild(composerToolsLeft);
         composerToolbar.appendChild(sendButton);
 
@@ -536,7 +540,7 @@ function createChatbotElements() {
         let storedPersona = 'docs';
         try {
             const sp = localStorage.getItem('chatbot_current_persona');
-            if (sp === 'docs' || sp === 'debug' || sp === 'research') storedPersona = sp;
+            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) storedPersona = sp;
         } catch (e) { /* ignore */ }
         const activePersona = storedPersona;
 
@@ -641,7 +645,7 @@ function createChatbotElements() {
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
             </div>
         `;
-        selectorContent.appendChild(personaOptionResearch);
+        if (window.FLO_UI.researchEnabled === true) selectorContent.appendChild(personaOptionResearch);
 
         selectorCard.appendChild(selectorHeader);
         selectorCard.appendChild(selectorContent);
@@ -753,6 +757,7 @@ function escapeMarkdownHtml(text) {
 }
 
 function floMarkedParse(src) {
+    if (typeof window === "undefined" || typeof window.DOMPurify?.sanitize !== "function") return null;
     const api = window.marked;
     if (!api) return null;
     if (!window.__floMarkedReady && typeof api.setOptions === 'function') {
@@ -819,7 +824,8 @@ function formatChatMarkdown(text, isStreaming = false) {
     let formatted = src;
     const codeBlockPlaceholders = [];
     const inlineCodePlaceholders = [];
-    formatted = formatted.replace(/```(\w+)?\n([\s\S]*?)```/g, function (match, language, code) {
+    formatted = formatted.replace(/```([^\r\n\x60]*)\r?\n([\s\S]*?)```/g, function (match, language, code) {
+        language = (language || '').trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_-]/g, '');
         const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
         codeBlockPlaceholders.push(
             `<pre><code class="language-${language || 'text'}">${escapeMarkdownHtml(code.trim())}</code></pre>`
@@ -1011,7 +1017,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     let currentPersona = (() => {
         try {
             const sp = localStorage.getItem('chatbot_current_persona');
-            if (sp === 'docs' || sp === 'debug' || sp === 'research') return sp;
+            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) return sp;
         } catch (e) { /* ignore */ }
         return 'docs';
     })();
@@ -1103,7 +1109,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     function addWelcomeMessage() {
         const docsWelcomeMsg = "Hello! I'm Flo AI Companion, your friendly Kubeflow documentation assistant. How can I help you today?";
         const debugWelcomeMsg = "Hello! I'm Flo Debugger. Show me your error logs, Python pipelines, or YAML configurations, and I will help you debug them.";
-        const researchWelcomeMsg = "Hello! I'm Flo Research. I'll use scouts and the web when needed, then answer with sources.";
+        const researchWelcomeMsg = "Hello! I'm Flo Research. I'll check available sources and explain what I find.";
         const welcomeMsg = currentPersona === 'debug'
             ? debugWelcomeMsg
             : currentPersona === 'research'
@@ -1334,24 +1340,24 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (scriptEl?.dataset?.agentBase) {
             return scriptEl.dataset.agentBase.replace(/\/$/, '') + KAGENT_A2A_PATH;
         }
-        return 'https://agent.santhoshtoorpu.com/a2a/docs-agent/kubeflow-docs-agent';
+        return 'https://agent.example.com/a2a/docs-agent/kubeflow-docs-agent';
     }
 
     function usesResearchLane() {
-        return currentPersona === 'research' || !!webPreferred;
+        return window.FLO_UI.researchEnabled === true && (currentPersona === 'research' || !!webPreferred);
     }
 
     function getAPIUrl() {
         let agentName = 'kubeflow-docs-agent';
         if (usesResearchLane()) {
-            agentName = (window.FLO_UI && window.FLO_UI.researchAgent) || 'flo-orch-jev';
+            agentName = (window.FLO_UI && window.FLO_UI.researchAgent) || 'flo-research';
         } else if (currentPersona === 'debug') {
             agentName = 'kubeflow-debug-agent';
         } else if (thinkingEnabled) {
             agentName = 'kubeflow-docs-agent-think';
         }
         const base = resolveAgentApiUrl();
-        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-orch-[a-z0-9-]+)\/?$/);
+        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-research)\/?$/);
 
         if (configuredAgent) {
             return base.slice(0, configuredAgent.index) + agentName;
@@ -3159,7 +3165,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     function toggleWebPreferred() {
         webPreferred = !webPreferred;
         updateWebToggle();
-        // Web chip uses the Research orch (flo-orch-jev) — new session when leaving docs/debug.
+        // Web chip uses the Research orch (flo-research) — new session when leaving docs/debug.
         currentContextId = generateUUID();
         console.log(`Web preferred ${webPreferred ? 'on' : 'off'}`);
     }

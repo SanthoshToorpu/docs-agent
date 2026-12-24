@@ -34,15 +34,17 @@ def test_release_date_passes_through_non_epoch_values():
 
 
 def test_format_code_hits_shows_repo_and_path():
-    hits = [{
-        "distance": 0.4,
-        "entity": {
-            "repo_name": "kubeflow/manifests",
-            "file_path": "applications/example/values.yaml",
-            "citation_url": "https://github.com/kubeflow/manifests/blob/main/applications/example/values.yaml",
-            "content_text": "replicaCount: 1",
-        },
-    }]
+    hits = [
+        {
+            "distance": 0.4,
+            "entity": {
+                "repo_name": "kubeflow/manifests",
+                "file_path": "applications/example/values.yaml",
+                "citation_url": "https://github.com/kubeflow/manifests/blob/main/applications/example/values.yaml",
+                "content_text": "replicaCount: 1",
+            },
+        }
+    ]
     text, cites = citations.format_code_hits(hits)
     assert "**Repo:** kubeflow/manifests" in text
     assert "**Path:** applications/example/values.yaml" in text
@@ -51,16 +53,36 @@ def test_format_code_hits_shows_repo_and_path():
 
 
 def test_format_issues_hits_issue_line_has_number_and_repo():
-    hits = [{
-        "distance": 0.7,
-        "entity": {
-            "repo_name": "kubeflow/example",
-            "issue_number": 2684,
-            "issue_state": "open",
-            "citation_url": "https://github.com/kubeflow/example/issues/2684",
-            "content_text": "webhook denied the request",
-        },
-    }]
+    hits = [
+        {
+            "distance": 0.7,
+            "entity": {
+                "repo_name": "kubeflow/example",
+                "issue_number": 2684,
+                "issue_state": "open",
+                "citation_url": "https://github.com/kubeflow/example/issues/2684",
+                "content_text": "webhook denied the request",
+            },
+        }
+    ]
     text, cites = citations.format_issues_hits(hits)
     assert "**Issue:** #2684 kubeflow/example (open)" in text
     assert cites[0]["issue_number"] == 2684
+    assert cites[0]["url"] == "https://github.com/kubeflow/example/issues/2684"
+
+
+def test_format_issues_hits_builds_github_url_when_citation_missing():
+    hits = [
+        {
+            "distance": 0.2,
+            "entity": {
+                "repo_name": "kserve/example",
+                "issue_number": 99,
+                "citation_url": "",
+                "content_text": "status Unknown",
+            },
+        }
+    ]
+    _text, cites = citations.format_issues_hits(hits)
+    assert cites[0]["url"] == "https://github.com/kserve/example/issues/99"
+    assert citations.issue_page_url("org/name", 3, "") == "https://github.com/org/name/issues/3"

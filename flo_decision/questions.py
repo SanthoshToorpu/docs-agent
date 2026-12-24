@@ -1,4 +1,4 @@
-"""RouterPlus System One `questions` body for Flo scout routing (stdlib only)."""
+"""Decision model `questions` body for Flo scout routing (stdlib only)."""
 
 from __future__ import annotations
 

@@ -411,7 +411,7 @@ Same booth source; use when a cleaner crop is preferred. Map to sections, not as
 - No HTML slide deck / PPTX in this pass  
 - No Kubeflow **component deep dive** (pages 15–26 / Components bumper)  
 - No substrate-delivery roadmap as a talk promise  
-- No GPU-upgrade / RouterPlus sales narrative  
+- No GPU-upgrade sales narrative
 
 ---
 

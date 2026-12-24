@@ -27,7 +27,7 @@ def test_strip_block_links_labels_keep_code():
 
 def test_streamed_tokens_equal_whole():
     s = SourceStripper()
-    streamed = "".join(s.feed(ANSWER[i:i + 7]) for i in range(0, len(ANSWER), 7)) + s.flush()
+    streamed = "".join(s.feed(ANSWER[i : i + 7]) for i in range(0, len(ANSWER), 7)) + s.flush()
     assert streamed.rstrip() == strip_sources(ANSWER).rstrip()
 
 
@@ -49,3 +49,13 @@ def test_ordinary_text_unchanged():
 def test_third_party_label_kept():
     text = "Third-party (example-org): a community chart, not an official Kubeflow release."
     assert strip_sources(text) == text
+
+
+def test_backtick_only_url_stripped_command_url_kept():
+    text = (
+        "A listing is at `https://github.com/example/chart`.\n"
+        "Install with `kubectl apply -f https://example.com/x.yaml`."
+    )
+    out = strip_sources(text)
+    assert "https://github.com/example/chart" not in out
+    assert "`kubectl apply -f https://example.com/x.yaml`" in out

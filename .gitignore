@@ -229,3 +229,18 @@ kube.md*.swp
 
 # Local eval run outputs (summarised in tests/eval/SLM_EVALS.md)
 tests/eval/slm_results/
+
+# Superpowers brainstorm / visual companion
+.superpowers/
+
+
+# local reindex secrets (do not commit)
+tests/eval/.reindex_env.json
+tests/eval/.reindex_env.ps1
+tests/eval/issues_rag_watermark.json
+tests/eval/issues_incremental.log
+
+# Keep local service credentials and evaluation tokens out of source control.
+.env.*
+!.env.example
+tests/eval/*token*.txt

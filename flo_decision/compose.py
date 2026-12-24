@@ -1,8 +1,4 @@
-"""JEV answers -> routing primary, composed lane set, and the orch mandate (stdlib only).
-
-`web_fire_ok`, `compose_set` and `primary_category` are the logic scored at 119/140 in
-`tests/eval/jev_decision_results_web_conditional.json`; change them only with a re-run.
-"""
+"""Compose model scores and deterministic hints into a scout policy."""
 
 from __future__ import annotations
 
@@ -171,7 +167,7 @@ def is_none(parsed: dict[str, Any], hints: dict[str, Any]) -> bool:
     p_none = float((parsed.get("category_probs") or {}).get("none") or 0)
     if parsed["primary"] == "none" and not hints.get("web_chip"):
         p_none = max(p_none, 0.5)
-    return p_none >= 0.5 and all((noul.get(LANE_NOUL[l]) or 0) < NOUL_YES for l in LOCAL_LANES)
+    return p_none >= 0.5 and all((noul.get(LANE_NOUL[lane]) or 0) < NOUL_YES for lane in LOCAL_LANES)
 
 
 def build_mandate(
@@ -179,7 +175,7 @@ def build_mandate(
     hints: dict[str, Any] | None = None,
     cap: int = 3,
     optional_cap: int = 2,
-    source: str = "jev",
+    source: str = "router",
 ) -> dict[str, Any]:
     """P1 policy (Red/Blue pass 2): required = primary + strong local lanes + issue cues +
     Choice lanes; web forced only on explicit asks; optional = remaining plausible lanes."""
@@ -191,12 +187,12 @@ def build_mandate(
     if is_none(parsed, hints):
         return _mandate([], [], "none", None, parsed, source)
 
-    req: set[str] = set(l for l in hints.get("names_lanes", []) if l in LOCAL_LANES)
+    req: set[str] = set(lane for lane in hints.get("names_lanes", []) if lane in LOCAL_LANES)
     if hints.get("pasted_incident"):
         req.add("issues")
-    for l in LOCAL_LANES:
-        if (noul.get(LANE_NOUL[l]) or 0) >= NOUL_YES or float(probs.get(l) or 0) > CHOICE_LANE_P:
-            req.add(l)
+    for lane in LOCAL_LANES:
+        if (noul.get(LANE_NOUL[lane]) or 0) >= NOUL_YES or float(probs.get(lane) or 0) > CHOICE_LANE_P:
+            req.add(lane)
     if (
         (noul.get("cites_issue_or_pr") or 0) >= NOUL_YES
         or (noul.get("need_issues") or 0) >= ISSUES_NOUL_MIN
@@ -204,10 +200,10 @@ def build_mandate(
         req.add("issues")
     primary = parsed["primary"] if parsed["primary"] in LOCAL_LANES else None
     if primary is None:
-        primary = max(LOCAL_LANES, key=lambda l: lane_score(l, parsed))
+        primary = max(LOCAL_LANES, key=lambda lane: lane_score(lane, parsed))
     req.add(primary)
 
-    required = sorted(req, key=lambda l: (l != primary, -lane_score(l, parsed)))
+    required = sorted(req, key=lambda lane: (lane != primary, -lane_score(lane, parsed)))
     web_reason = None
     if web == "required":
         required = (["web"] + required)[:cap] if hints.get("web_chip") or hints.get("names_web") else (required[: cap - 1] + ["web"])
@@ -216,8 +212,8 @@ def build_mandate(
         required = required[:cap]
 
     optional = [
-        l for l in sorted(LOCAL_LANES, key=lambda l: -lane_score(l, parsed))
-        if l not in required and lane_score(l, parsed) >= OPTIONAL_MIN
+        lane for lane in sorted(LOCAL_LANES, key=lambda lane: -lane_score(lane, parsed))
+        if lane not in required and lane_score(lane, parsed) >= OPTIONAL_MIN
     ]
     if web == "optional" and "web" not in required:
         optional = ["web"] + optional
