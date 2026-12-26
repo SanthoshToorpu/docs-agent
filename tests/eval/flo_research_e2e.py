@@ -3,22 +3,34 @@
 Per query: scouts run and finish, answer text is clean (no Sources/URLs/scout names), scout packets
 carry citations (sites) and token usage, official sources come first, third-party is labelled,
 plus a per-query fact check. Read-only.
-    python tests/eval/flo_research_e2e.py [--only N]
+    Forward kagent-controller port 8083 to localhost and set FLO_EVAL_CONTROLLER_PORT
+    and FLO_EVAL_USER for the test sessions. Keep the controller private.
+    python tests/eval/flo_research_e2e.py --only kfp-manifests
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
-BASE = "http://127.0.0.1:18090/a2a/docs-agent/flo-research/"
-SUBSESSION = "http://127.0.0.1:18090/kagent/sessions/"
+RELAY = "http://127.0.0.1:18090"
+BASE = RELAY + "/a2a/docs-agent/flo-research"
+ORIGIN = "http://localhost:1313"
+
+
+def relay_headers():
+    request = urllib.request.Request(RELAY + "/api/session", method="POST", headers={"Origin": ORIGIN})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        token = json.load(response)["access_token"]
+    return {"Origin": ORIGIN, "Authorization": f"Bearer {token}"}
+
+
 CHIP = "\n\n[WEB_MANDATE] Use flo-web-worker first on allowlisted live web, then answer."
 OFFICIAL = re.compile(r"(^|\.)kubeflow\.org$|(^|\.)kserve\.org$")
 OFFICIAL_GH = ("kubeflow", "kserve")
@@ -125,8 +137,11 @@ def _walk(o, out):
 
 
 def subsession_sites(sid: str) -> dict:
-    """Real tool results of one scout, read through the CORS proxy's read-only sub-session route."""
-    with urllib.request.urlopen(f"{SUBSESSION}{sid}", timeout=30) as r:
+    """Inspect only a returned scout ID on a private controller port-forward."""
+    port = int(os.environ["FLO_EVAL_CONTROLLER_PORT"])
+    query = urlencode({"user_id": os.environ["FLO_EVAL_USER"]})
+    url = f"http://127.0.0.1:{port}/api/sessions/{uuid.UUID(sid)}?{query}"
+    with urllib.request.urlopen(url, timeout=30) as r:
         data = json.loads(r.read())
     frs: list[dict] = []
     _walk(data, frs)
@@ -221,7 +236,7 @@ def run(case: dict) -> dict:
         BASE,
         data=json.dumps(body).encode(),
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers={**relay_headers(), "Content-Type": "application/json", "Accept": "text/event-stream"},
     )
     t0 = time.time()
     running, done, packets, tokens, subs = set(), {}, [], 0, []
@@ -309,6 +324,8 @@ def run(case: dict) -> dict:
     for rx in case["forbid"]:
         if re.search(rx, final):
             fails.append(f"answer has forbidden /{rx}/")
+    if any(site.get("error") for site in sites.values()):
+        fails.append("private scout evidence unavailable")
     if not site_urls:
         fails.append("no sites in scout tool results")
     if tokens <= 0:
@@ -323,7 +340,7 @@ def run(case: dict) -> dict:
     if cites and contract["cites_with_source"] < len(cites):
         warnings.append(f"packet citations without source: {len(cites) - contract['cites_with_source']}/{len(cites)}")
     if contract["cites_bad_url"]:
-        warnings.append(f"packet non-URL citations: {contract['cites_bad_url']}")
+        fails.append(f"packet non-URL citations: {contract['cites_bad_url']}")
     return {
         "warnings": warnings,
         "sites": {
@@ -356,11 +373,14 @@ def run(case: dict) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="*", default=None)
-    ap.add_argument("--out", default="tests/eval/flo_research_e2e_results.json")
+    ap.add_argument("--out", help="Optional aggregate report without prompts, answers or scout packets")
     args = ap.parse_args()
     cases = [c for c in CASES if not args.only or c["id"] in args.only]
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        results = list(ex.map(run, cases))
+    if not cases or (args.only and set(args.only) - {c["id"] for c in cases}):
+        ap.error("Unknown or empty case selection")
+    if not all(os.getenv(k) for k in ("FLO_EVAL_USER", "FLO_EVAL_CONTROLLER_PORT")):
+        ap.error("Set FLO_EVAL_USER and FLO_EVAL_CONTROLLER_PORT for the private controller forward")
+    results = [run(case) for case in cases]
     for r in results:
         print(
             f"{'PASS' if r['pass'] else 'FAIL'} {r['id']:14} {r['latency_s']:5}s scouts={','.join(s.split('__')[-1] for s in r['scouts'])} "
@@ -370,9 +390,14 @@ def main() -> None:
             print("     -", f)
         for w in r["warnings"]:
             print("     ~", w)
-    with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump(results, fh, indent=1, ensure_ascii=False)
-    print(f"{sum(r['pass'] for r in results)}/{len(results)} passed -> {args.out}")
+    if args.out:
+        fields = ("id", "pass", "latency_s", "n_sites", "official_sites", "scout_tokens")
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump([{k: r[k] for k in fields} for r in results], fh, indent=1)
+    passed = sum(r["pass"] for r in results)
+    print(f"{passed}/{len(results)} passed")
+    if passed != len(results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
