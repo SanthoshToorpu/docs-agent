@@ -2565,3 +2565,57 @@ html:not([data-theme="dark"]) #chatbot-container {
 @container flo (min-width: 800px) {
     #chatbot-container.expanded:not(.flo-folded) #flo-history-button { display: none; }
 }
+
+#chatbot-container #flo-mode-tools {
+    position: absolute;
+    z-index: 110;
+    width: max-content;
+    max-width: min(260px, calc(100% - 20px));
+    max-height: calc(100% - 16px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
+    padding: 13px 16px;
+    background: var(--flo-surface-container-lowest);
+    color: var(--flo-on-surface-variant);
+    border: 1px solid var(--flo-outline-variant);
+    border-radius: 14px;
+    box-shadow: var(--flo-shadow);
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 400;
+    text-align: left;
+}
+#chatbot-container #flo-mode-tools[hidden] { display: none; }
+#chatbot-container #flo-mode-tools strong {
+    display: block;
+    margin-bottom: 6px;
+    font-weight: 650;
+    color: var(--flo-on-surface);
+}
+#chatbot-container #flo-mode-tools > div > div {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 3px 0;
+}
+#chatbot-container #flo-mode-tools > div > div::before {
+    content: "";
+    flex: 0 0 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--flo-primary);
+}
+#chatbot-container .flo-tool-info { display: none; }
+@media (any-pointer: coarse) {
+    #chatbot-container .flo-tool-info {
+        display: inline-grid;
+        place-items: center;
+        width: 24px;
+        height: 30px;
+        margin-inline: -3px;
+        font: 600 11px/1 system-ui;
+        background: radial-gradient(circle, transparent 6px, currentColor 6px 7px, transparent 7px);
+    }
+    #chatbot-container .flo-tab { gap: 4px; }
+}

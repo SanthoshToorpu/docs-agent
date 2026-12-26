@@ -28,6 +28,9 @@ def test_baseline():
     assert ("Deployment", "flo-proxy") not in baseline
     assert ("Agent", "flo-research") not in baseline
     assert ("Agent", "kubeflow-docs-agent") in baseline
+    for name in ("kubeflow-docs-agent", "kubeflow-docs-agent-think", "kubeflow-debug-agent"):
+        agent = baseline["Agent", name]["declarative"]
+        assert [s["id"] for s in agent["a2aConfig"]["skills"]] == agent["tools"][0]["mcpServer"]["toolNames"]
 
 
 @pytest.mark.parametrize("enabled", ["true", "false"])
@@ -53,14 +56,20 @@ def test_release(enabled, web):
     assert scout["model"] == "flo-judge"
     assert scout["openAI"]["baseUrl"] == "http://llm-judge.ml-infra.svc.cluster.local/v1"
     assert scout["model"] != objects["ModelConfig", orch["modelConfig"]]["model"]
+    advertised = {s["id"] for s in orch["a2aConfig"]["skills"]}
+    assert ("web_fetch" in advertised) == (web == "true")
+    assert ("web_search" in advertised) == (web == "true")
+    permitted = set()
     for tool in orch["tools"]:
         assert tool["type"] == "Agent"
         agent = tool["agent"]
         assert agent["namespace"] == "docs-agent-preview"
         worker = objects["Agent", agent["name"]]["declarative"]
         assert worker["runtime"] == orch["runtime"]
+        permitted.update(worker["tools"][0]["mcpServer"]["toolNames"])
         assert worker["modelConfig"] == "flo-worker" and worker["systemMessage"].strip()
         assert ("RemoteMCPServer", worker["tools"][0]["mcpServer"]["name"]) in objects
+    assert advertised == permitted
 
 
 @pytest.mark.parametrize(

@@ -3254,7 +3254,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         research: ['What would you like to explore?', 'Find answers across Kubeflow docs, code and issues.']
     };
     const floShortNames = ['Docs', 'Debug', 'Research'];
-    const floDescriptions = ['Docs · GitHub issues', 'Code · Issues · Docs', 'Docs · Code · Issues'];
+    const floDescriptions = ['Quick answers', 'Troubleshooting', 'Parallel scouts'];
     const floMain = chatbotContainer.querySelector('.main-content');
     const floHeader = chatbotContainer.querySelector('.chatbot-header');
     const floFold = floButton('', 'flo-fold', () => {
@@ -3276,14 +3276,136 @@ document.addEventListener('DOMContentLoaded', async function () {
     floModes.forEach((mode, i) => {
         mode.setAttribute('role', 'button');
         mode.tabIndex = 0;
-        mode.title = 'Switching modes starts a new chat';
+        mode.setAttribute('aria-description', 'Switching modes starts a new chat');
         mode.querySelector('.persona-pill-sub').textContent = floDescriptions[i];
         mode.addEventListener('keydown', floActivate);
         const tab = floButton(floShortNames[i], 'flo-tab', () => mode.click());
-        tab.title = floDescriptions[i];
-        tab.setAttribute('aria-description', floDescriptions[i]);
+        tab.setAttribute('aria-description', 'Switching modes starts a new chat');
         tab.prepend(mode.querySelector('svg').cloneNode(true));
         floTabs.appendChild(tab);
+    });
+
+    // Agent Cards are generated from the same allowlists as the running agents.
+    // Keep them in memory briefly and never store a token or card in chat history.
+    const toolCards = new Map();
+    async function readTools(agent) {
+        const cached = toolCards.get(agent);
+        if (cached?.expires > Date.now()) return cached.tools;
+        const url = new URL('/api/a2a/docs-agent/' + encodeURIComponent(agent) +
+            '/.well-known/agent-card.json', resolveAgentApiUrl());
+        const token = await getSessionToken();
+        if (!token) throw new Error('Session unavailable');
+        const response = await fetch(url, {
+            headers: { Authorization: 'Bearer ' + token },
+            redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok) throw new Error('Agent card unavailable');
+        const card = await response.json();
+        if (!Array.isArray(card.skills)) throw new Error('Invalid agent card');
+        const tools = [...new Set(card.skills
+            .filter(skill => Array.isArray(skill?.tags) && skill.tags.includes('tool') &&
+                typeof skill.name === 'string' && skill.name.trim())
+            .map(skill => skill.name.trim().slice(0, 80)))];
+        toolCards.set(agent, { tools, expires: Date.now() + 60000 });
+        return tools;
+    }
+
+    const toolTip = document.createElement('div');
+    toolTip.id = 'flo-mode-tools';
+    toolTip.setAttribute('role', 'tooltip');
+    toolTip.hidden = true;
+    chatbotContainer.appendChild(toolTip);
+    let toolAnchor = null;
+    let tipTimer;
+    function hideTools() {
+        clearTimeout(tipTimer);
+        toolAnchor?.removeAttribute('aria-describedby');
+        toolAnchor = null;
+        toolTip.hidden = true;
+    }
+    function positionTools() {
+        const box = chatbotContainer.getBoundingClientRect();
+        const rect = toolAnchor.getBoundingClientRect();
+        const left = rect.left + rect.width / 2 - box.left - toolTip.offsetWidth / 2;
+        const below = rect.bottom - box.top + 6;
+        const top = below + toolTip.offsetHeight < box.height - 8
+            ? below : rect.top - box.top - toolTip.offsetHeight - 6;
+        toolTip.style.left = Math.max(8, Math.min(left, box.width - toolTip.offsetWidth - 10)) + 'px';
+        toolTip.style.top = Math.max(8, top) + 'px';
+    }
+    async function showTools(anchor, index) {
+        hideTools();
+        toolAnchor = anchor;
+        const think = index === 0 && currentPersona === 'docs' && thinkingEnabled;
+        const agent = [think ? 'kubeflow-docs-agent-think' : 'kubeflow-docs-agent',
+            'kubeflow-debug-agent', window.FLO_UI.researchAgent][index];
+        const title = document.createElement('strong');
+        title.textContent = floShortNames[index] + (think ? ' + Think' : '') + ' tools';
+        const body = document.createElement('div');
+        body.textContent = 'Checking available tools...';
+        toolTip.replaceChildren(title, body);
+        toolTip.hidden = false;
+        anchor.setAttribute('aria-describedby', toolTip.id);
+        positionTools();
+        try {
+            const tools = await readTools(agent);
+            if (toolAnchor !== anchor || !body.isConnected) return;
+            body.textContent = tools.length ? '' : 'No tools advertised';
+            for (const label of tools) {
+                const line = document.createElement('div');
+                line.textContent = label;
+                body.appendChild(line);
+            }
+        } catch {
+            body.textContent = 'Tool list unavailable';
+        }
+        if (toolAnchor === anchor) positionTools();
+    }
+    function leaveTools() {
+        clearTimeout(tipTimer);
+        tipTimer = setTimeout(hideTools, 160);
+    }
+    toolTip.addEventListener('pointerenter', () => clearTimeout(tipTimer));
+    toolTip.addEventListener('pointerleave', leaveTools);
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !toolTip.hidden) {
+            e.stopPropagation();
+            hideTools();
+        }
+    }, true);
+    document.addEventListener('pointerdown', e => {
+        if (!toolTip.contains(e.target) && !toolAnchor?.contains(e.target)) hideTools();
+    }, true);
+    window.addEventListener('resize', hideTools);
+    floModes.forEach((mode, index) => {
+        for (const anchor of [mode, floTabs.children[index]]) {
+            anchor.addEventListener('pointerenter', e => {
+                if (e.pointerType !== 'mouse') return;
+                clearTimeout(tipTimer);
+                tipTimer = setTimeout(() => showTools(anchor, index), 220);
+            });
+            anchor.addEventListener('pointerleave', e => {
+                if (e.pointerType === 'mouse') leaveTools();
+            });
+            anchor.addEventListener('focus', () => {
+                if (anchor.matches(':focus-visible')) showTools(anchor, index);
+            });
+            anchor.addEventListener('blur', hideTools);
+            // Touch users can inspect an inactive mode without starting a new chat.
+            const info = document.createElement('span');
+            info.className = 'flo-tool-info';
+            info.setAttribute('aria-hidden', 'true');
+            info.textContent = 'i';
+            anchor.appendChild(info);
+            anchor.addEventListener('click', e => {
+                if (e.target === info) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (toolAnchor === anchor) hideTools();
+                    else showTools(anchor, index);
+                } else hideTools();
+            }, true);
+        }
     });
 
     function floActivate(event) {

@@ -1,6 +1,16 @@
 {{- if .Values.kagent.enabled }}
 {{- $research := .Values.research.enabled }}
 {{- $web := and $research .Values.kagent.webMcp.enabled }}
+{{- $labels := dict
+  "search_kubeflow_docs" "Search documentation"
+  "search_kubeflow_code" "Search source code"
+  "search_github_issues" "Search issue discussions"
+  "list_github_issues" "List issues by label or status"
+  "docs_evidence" "Check documentation"
+  "code_evidence" "Check source code"
+  "issue_evidence" "Check issue discussions"
+  "web_search" "Search the web"
+  "web_fetch" "Read web pages" }}
 {{- $secret := .Values.kagent.apiKeySecret }}
 {{- if $secret.create }}
 apiVersion: v1
@@ -108,6 +118,7 @@ spec:
     runtime: python
     modelConfig: {{ $agent.modelConfig }}
     stream: true
+    {{- $skills := default (list) $agent.toolNames }}
     tools:
       {{- /* Optional Agent-as-tool scouts (orch) */ -}}
       {{- range $agent.agentTools }}
@@ -115,7 +126,10 @@ spec:
       {{- $worker := .name }}
       {{- $found := false }}
       {{- range $key, $candidate := $.Values.kagent.agents }}
-      {{- if and (hasSuffix "Worker" $key) $candidate.enabled (eq $candidate.name $worker) }}{{ $found = true }}{{ end }}
+      {{- if and (hasSuffix "Worker" $key) $candidate.enabled (eq $candidate.name $worker) }}
+      {{- $found = true }}
+      {{- $skills = concat $skills $candidate.toolNames }}
+      {{- end }}
       {{- end }}
       {{- if not $found }}{{ fail (printf "unknown or disabled Research worker %s" $worker) }}{{ end }}
       - type: Agent
@@ -137,6 +151,18 @@ spec:
       {{- if and (not $agent.toolNames) (not $agent.agentTools) }}
       {{- fail (printf "kagent.agents.%s needs toolNames and/or agentTools" $role) }}
       {{- end }}
+    {{- /* Publish the resolved allowlist, including only connected scouts. */}}
+    {{- if and $skills (not (hasSuffix "Worker" $role)) }}
+    a2aConfig:
+      skills:
+        {{- range $id := uniq $skills }}
+        {{- $label := default (replace "_" " " $id | title) (get $labels $id) }}
+        - id: {{ $id | quote }}
+          name: {{ $label | quote }}
+          description: {{ $label | quote }}
+          tags: ["tool"]
+        {{- end }}
+    {{- end }}
     systemMessage: |-
       {{- required (printf "empty or missing prompt for %s" $role) ($.Files.Get $agent.systemMessageFile | trim) | nindent 6 }}
 {{- end }}

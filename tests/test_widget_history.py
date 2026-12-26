@@ -156,3 +156,63 @@ def test_think_handoff_and_local_history():
         assert "17 thinking tokens" in page.locator(".flo-thinking-body").text_content()
         assert "flo-decision" in page.locator(".flo-thinking-body").text_content()
         browser.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("touch", [False, True])
+def test_persona_tools(touch):
+    playwright = pytest.importorskip("playwright.sync_api")
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+    requests = []
+
+    def intercept(route):
+        url = route.request.url
+        if url == "https://flo.test/":
+            route.fulfill(
+                content_type="text/html",
+                body="""<link rel="stylesheet" href="/chatbot.css">
+                <script>window.FLO_UI={researchEnabled:true};window.KUBEFLOW_DOCS_AGENT_URL=location.origin+'/a2a/docs-agent/kubeflow-docs-agent';</script>
+                <body><script src="/chatbot.js"></script></body>""",
+            )
+        elif url.endswith("/chatbot.js"):
+            route.fulfill(path=frontend / "docs_scripts/chatbot.js", content_type="application/javascript")
+        elif url.endswith("/chatbot.css"):
+            route.fulfill(path=frontend / "docs_styles/chatbot.css", content_type="text/css")
+        elif url.endswith("/api/session"):
+            route.fulfill(json={"access_token": "fixture", "expires_in": 300})
+        elif url.endswith("/.well-known/agent-card.json"):
+            assert route.request.headers.get("authorization") == "Bearer fixture"
+            requests.append(url.split("/")[-3])
+            if requests[-1] == "flo-research":
+                route.fulfill(json={"skills": [{"name": "Compare releases", "tags": ["tool"]}]})
+            else:
+                route.fulfill(status=503)
+        else:
+            route.abort()
+
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("FLO_TEST_BROWSER_CHANNEL") or None)
+        page = browser.new_page(has_touch=touch, viewport={"width": 390 if touch else 1200, "height": 820})
+        page.set_default_timeout(5000)
+        page.route("**/*", intercept)
+        page.goto("https://flo.test/")
+        page.locator("#chatbot-toggle").click()
+        tab = page.locator(".flo-tab").nth(2)
+        tip = page.locator("#flo-mode-tools")
+        if touch:
+            tab.locator(".flo-tool-info").tap()
+        else:
+            tab.hover()
+        tip.get_by_text("Compare releases").wait_for()
+        assert "web" not in tip.inner_text().lower()
+        assert page.locator(".flo-tab").first.get_attribute("aria-pressed") == "true"
+        rect = tip.bounding_box()
+        assert rect["x"] >= 0 and rect["x"] + rect["width"] <= page.viewport_size["width"]
+        page.keyboard.press("Escape")
+        assert not tip.is_visible()
+        if not touch:
+            tab.focus()
+            page.keyboard.press("Shift+Tab")
+            tip.get_by_text("Tool list unavailable").wait_for()
+            assert requests == ["flo-research", "kubeflow-debug-agent"]
+        browser.close()
