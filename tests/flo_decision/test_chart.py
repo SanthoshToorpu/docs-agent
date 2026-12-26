@@ -133,3 +133,29 @@ def test_invalid_research_model_paths(settings, message):
     with pytest.raises(subprocess.CalledProcessError) as exc:
         render("research.enabled=true", "research.image=flo:test", settings)
     assert message in exc.value.stderr
+
+
+def test_two_gemma_releases_have_distinct_gpu_services_and_caches():
+    apps = CHART.parents[2] / "deploy/argocd/apps"
+    runtime = CHART.parent / "llm-runtime"
+    defaults = yaml.safe_load((runtime / "values.yaml").read_text())
+    profiles = []
+    for app in ("llm-runtime", "llm-judge"):
+        spec = yaml.safe_load((apps / f"{app}.yaml").read_text())["spec"]
+        assert not spec.get("syncPolicy", {}).get("automated")
+        values = spec["source"]["helm"].get("valuesObject", {})
+        profile = defaults["catalog"][values.get("model", defaults["model"])]
+        profiles.append((profile["id"], profile["revision"]))
+        manifest = subprocess.run(
+            ["helm", "template", app, str(runtime), "-f", "-"],
+            input=yaml.safe_dump(values),
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout
+        assert profile["id"] in manifest and profile["revision"] in manifest
+        assert "nvidia.com/gpu" in manifest
+    assert profiles[0] == profiles[1] and profiles[0][0] == "google/gemma-4-E4B-it"
+    assert values["cache"]["claimName"] != defaults["cache"]["claimName"]
+    assert values["service"]["name"] != defaults["service"]["name"]
+    assert values["servedModelName"] == "flo-judge"
