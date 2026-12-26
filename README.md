@@ -24,6 +24,7 @@ Ask a question, then open **Sources** to check the original pages.
 
 **Think** switches the next Docs reply to the thinking agent while keeping the conversation visible.
 Pick up a saved thread from **Chat history** in the sidebar or **History** in the compact header.
+Flo stores chat history in this browser. It removes inactive chats on the next load or save after 30 days. Set `window.FLO_UI.historyRetentionDays` before loading the widget to change that period. Set it to `0` to disable persistent history.
 History stays in the current browser profile. Reopened chats include source links and a summary of Research steps.
 Flo follows the website’s light or dark theme.
 

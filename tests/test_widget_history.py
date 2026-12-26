@@ -155,6 +155,15 @@ def test_think_handoff_and_local_history():
         assert page.locator(".citations-container .citation-prov--unverified").count() == 2
         assert "17 thinking tokens" in page.locator(".flo-thinking-body").text_content()
         assert "flo-decision" in page.locator(".flo-thinking-body").text_content()
+        page.evaluate("""() => {
+            const chats = JSON.parse(localStorage.chatbot_chats_stack);
+            for (const chat of chats) chat.savedAt = Date.now() - 31 * 86400000;
+            localStorage.chatbot_chats_stack = JSON.stringify(chats);
+        }""")
+        page.reload()
+        page.locator("#chatbot-toggle").click()
+        assert page.evaluate("JSON.parse(localStorage.chatbot_chats_stack)") == []
+        assert page.evaluate("localStorage.getItem('flo_active_chat')") is None
         browser.close()
 
 

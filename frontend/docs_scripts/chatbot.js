@@ -1,6 +1,7 @@
 // Set window.FLO_UI before loading the widget.
 if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     {
+        historyRetentionDays: 30,
         researchEnabled: false,
         webEnabled: false,
         researchTrail: true,
@@ -1336,6 +1337,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     const historyKey = 'chatbot_chats_stack';
+    const days = Number(window.FLO_UI.historyRetentionDays);
+    const historyLifetime = (Number.isFinite(days) && days >= 0 ? days : 30) * 86400000;
     const activeKey = 'flo_active_chat';
     let lastAgent = '';
     let storageFailed = false;
@@ -1343,7 +1346,15 @@ document.addEventListener('DOMContentLoaded', async function () {
     function saveChatsToStorage() {
         try {
             // Keep private model thoughts and transient tool traces out of browser storage.
-            const data = JSON.stringify(chatsStack, (key, value) => {
+            if (!historyLifetime) {
+                localStorage.removeItem(historyKey);
+                localStorage.removeItem(activeKey);
+                renderHistory(recentList);
+                return;
+            }
+            const cutoff = Date.now() - historyLifetime;
+            const retained = chatsStack.filter(chat => chat.savedAt > cutoff);
+            const data = JSON.stringify(retained, (key, value) => {
                 if (key === 'researchSteps') return { version: 1, steps: researchSummary(value) };
                 if (key === 'citations') return cloneCitationsForHistory(value);
                 return ['thinking', 'usage'].includes(key) ? undefined : value;
@@ -1359,9 +1370,20 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     function loadChatsFromStorage() {
         try {
+            if (!historyLifetime) {
+                localStorage.removeItem(historyKey);
+                localStorage.removeItem(activeKey);
+                return -1;
+            }
             const saved = JSON.parse(localStorage.getItem(historyKey) || '[]');
             if (!Array.isArray(saved)) return -1;
-            chatsStack = saved.filter(chat => typeof chat?.contextId === 'string' &&
+            const now = Date.now();
+            // Start the retention clock once for histories written before savedAt existed.
+            for (const chat of saved) {
+                if (chat && typeof chat === 'object' && chat.savedAt === undefined) chat.savedAt = now;
+            }
+            chatsStack = saved.filter(chat => Number.isFinite(chat?.savedAt) &&
+                chat.savedAt <= now && chat.savedAt > now - historyLifetime && typeof chat.contextId === 'string' &&
                 Array.isArray(chat.messages) && chat.messages.some(m => m?.role === 'user') &&
                 chat.messages.every(m => ['assistant', 'user'].includes(m?.role) && typeof m.content === 'string'));
             for (const chat of chatsStack) {
@@ -1371,7 +1393,9 @@ document.addEventListener('DOMContentLoaded', async function () {
                     msg.citations = Array.isArray(msg.citations) ? cloneCitationsForHistory(msg.citations) : [];
                 }
             }
+            if (saved.length) localStorage.setItem(historyKey, JSON.stringify(chatsStack));
             const active = localStorage.getItem(activeKey);
+            if (active && !chatsStack.some(chat => chat.contextId === active)) localStorage.removeItem(activeKey);
             return active === null ? chatsStack.length - 1 : chatsStack.findIndex(c => c.contextId === active);
         } catch {
             storageFailed = true;
@@ -1464,6 +1488,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (!first) return;
         const chat = {
             name: first.content.trim().slice(0, 80),
+            savedAt: Date.now(),
             contextId: currentContextId,
             persona: currentPersona,
             think: thinkingEnabled,
