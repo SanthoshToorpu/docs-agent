@@ -38,7 +38,9 @@ data:
       cutoff=$(date -u -d "-$days days" +%Y-%m-%dT%H:%M:%SZ)
       for prefix in "otel/$project/" "$project/"; do
         aws s3api list-objects-v2 --endpoint-url "$S3_ENDPOINT" --bucket "$S3_BUCKET" --prefix "$prefix" \
-          --query "Contents[?LastModified<'$cutoff'].Key" --output text | tr '\t' '\n' | grep -v '^None$' | grep . > /tmp/keys || true
+          --query "Contents[?LastModified<'$cutoff'].Key" --output text > /tmp/listing
+        # A failed listing must fail the job, not report zero expired objects.
+        tr '\t' '\n' < /tmp/listing | sed '/^None$/d; /^$/d' > /tmp/keys
         echo "$project s3://$S3_BUCKET/$prefix: $(wc -l < /tmp/keys) objects older than $days days"
         [ "$DRY_RUN" = "true" ] && continue
         split -l 1000 /tmp/keys /tmp/batch.
