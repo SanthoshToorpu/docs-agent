@@ -208,3 +208,39 @@ def test_forced_refresh_repairs_same_count_comment_edit():
 def test_overlap_does_not_make_tail_only_chunk(length, count):
     records = list(chunks("kubeflow/trainer", dict(issue(), body="x" * length), []))
     assert len(records) == count
+
+
+def test_timestamp_window_replays_boundary_without_losing_ties(monkeypatch):
+    monkeypatch.setattr("issue_source.WINDOW_PAGES", 1)
+    s = source()
+    rows = [dict(issue(i), updated_at="2026-01-02T11:59:29Z") for i in range(99)] + [issue(99)]
+    s.get = Mock(side_effect=[rows, [issue(99), issue(100)]])
+    assert [r["id"] for r in s.issues(None, "2026-01-02T12:00:00Z")] == list(range(101))
+    assert s.get.call_args.kwargs["page"] == 1
+    assert s.get.call_args.kwargs["since"] == "2026-01-02T11:59:28Z"
+
+
+def test_retry_partial_thread_checks_source_again():
+    s = source()
+    row = dict(issue(), comments=2)
+    s.get = Mock(side_effect=[[{"id": 1}], [{"id": 1}, {"id": 2}], row])
+    assert len(s.comments(row)) == 2
+
+
+def test_oversized_embedding_batch_splits_in_order(monkeypatch):
+    from utils import embed_texts
+
+    oversized = Mock(status_code=413)
+    responses = [oversized]
+    for value in [1, 2]:
+        r = Mock(status_code=200)
+        r.json.return_value = [[value]]
+        responses.append(r)
+    monkeypatch.setattr("requests.post", Mock(side_effect=responses))
+    assert embed_texts(["a", "b"], "https://example.test/embed", batch_size=2) == [[1], [2]]
+
+
+def test_mixed_page_keeps_older_rows_after_future_entry():
+    s = source()
+    s.get = Mock(return_value=[dict(issue(2), updated_at="2026-01-03T00:00:00Z"), issue(1)])
+    assert list(s.issues(None, "2026-01-02T12:00:00Z")) == [issue(1)]

@@ -26,8 +26,10 @@ def sync_repository(repo: str, updated_within_hours: int):
     from issue_store import IssueStore
     from utils import DEFAULT_EMBEDDINGS_URL, DEFAULT_MILVUS_HOST, embed_texts
 
+    # Serialize manual and scheduled writers on the same PVC, including older releases.
+    # Keep the global lock because the journal and collection creation are shared.
     with open("/state/issues.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX)
         source = GitHub(repo, os.environ["Github_Pat"])
         client = MilvusClient(
             uri=f"http://{DEFAULT_MILVUS_HOST}:19530",
