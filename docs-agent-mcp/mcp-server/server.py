@@ -148,6 +148,17 @@ def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str 
     return search_tool_result(body, citations)
 
 
+def _config_path_hint(query: str) -> str:
+    """Prefer the configuration source for defaults, then fall back to normal retrieval."""
+    if re.search(r"\bkatib[-_]config(?:\.ya?ml)?\b", query, re.I):
+        return 'file_path like "%/katib-config.yaml"'
+    if re.search(r"\b(?:notebooks?|jupyter|spawner)\b", query, re.I) and re.search(
+        r"\b(?:pvc|storageclass|storage|workspace|volume|persistentvolumeclaim)\b", query, re.I
+    ):
+        return 'file_path like "%/spawner_ui_config.yaml"'
+    return ""
+
+
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k", "resource_kind", "repo"))
 def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", repo: str = "") -> ToolResult:
@@ -169,22 +180,28 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
     filter_expr = " and ".join(filters)
 
     try:
-        hits = search_collection(
-            milvus_search.CODE_COLLECTION_NAME,
-            query,
-            top_k,
-            [
-                "content_text",
-                "citation_url",
-                "file_path",
-                "repo_name",
-                "resource_kind",
-                "resource_name",
-                "resource_namespace",
-                "file_type",
-            ],
-            filter_expr=filter_expr,
-        )
+        fields = [
+            "content_text",
+            "citation_url",
+            "file_path",
+            "repo_name",
+            "resource_kind",
+            "resource_name",
+            "resource_namespace",
+            "file_type",
+        ]
+        hint = _config_path_hint(query) if not resource_kind and not SDK_SOURCE.search(query) else ""
+        hits = []
+        if hint:
+            hits = search_collection(
+                milvus_search.CODE_COLLECTION_NAME,
+                query,
+                top_k,
+                fields,
+                filter_expr=" and ".join([*filters, hint]),
+            )
+        if not hits:
+            hits = search_collection(milvus_search.CODE_COLLECTION_NAME, query, top_k, fields, filter_expr=filter_expr)
     except RuntimeError as exc:
         return text_tool_result(f"Search failed: {exc}")
 

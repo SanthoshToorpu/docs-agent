@@ -615,3 +615,20 @@ def test_issue_listing_does_not_contact_unknown_repositories(monkeypatch):
     for repo in ("somewhere/katib", "../katib", "kubeflow/not-configured"):
         assert server.list_github_issues(repo, "good first issue").is_error
     get.assert_not_called()
+
+
+def test_code_config_preference_preserves_repo_and_falls_back(search):
+    search.return_value = []
+    server.search_kubeflow_code("Notebook PVC storage defaults", repo="kubeflow/manifests")
+    filters = [c.kwargs["filter_expr"] for c in search.call_args_list]
+    assert filters == [
+        'repo_name == "kubeflow/manifests" and file_path like "%/spawner_ui_config.yaml"',
+        'repo_name == "kubeflow/manifests"',
+    ]
+
+
+def test_code_config_preference_never_overrides_explicit_kind(search):
+    search.return_value = []
+    server.search_kubeflow_code("katib-config", resource_kind="ConfigMap")
+    assert search.call_count == 1
+    assert search.call_args.kwargs["filter_expr"] == "resource_kind == 'ConfigMap'"
